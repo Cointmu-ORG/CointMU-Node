@@ -1,0 +1,14 @@
+// PM2 config CointMU @ROLE@ @NAME@ (dibuat new-node.sh). Start: pm2 start ecosystem-@ROLE@.config.js && pm2 save
+// `pm2 stop` mengirim SIGINT (default pm2; PM2_KILL_SIGNAL jangan di-set), SIGKILL setelah kill_timeout.
+const guard = {
+  interpreter: "bash",
+  cwd: "@DIR@",
+  kill_timeout: 60000,          // SIGINT, lalu tunggu maks 60 s agar geth sempat menulis state
+  min_uptime: 60000,            // keluar lebih cepat dari ini = tidak stabil
+  max_restarts: 10,             // berhenti (errored) setelah 10 restart tidak stabil, tidak looping
+  exp_backoff_restart_delay: 1000,
+};
+
+module.exports = {
+  apps: [{ name: "@APP@", script: "./start-@ROLE@.sh", ...guard }],  // datadir ./@DATADIR@
+};

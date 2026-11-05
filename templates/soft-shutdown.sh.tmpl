@@ -1,0 +1,50 @@
+#!/bin/bash
+# Soft shutdown geth CointMU di host ini. `pm2 stop` kirim SIGINT lalu menunggu kill_timeout (60 s)
+# agar geth sempat menulis state ke disk. JANGAN pakai kill -9.
+# Exit 1 kalau node tidak berhenti bersih (state terakhir mungkin hilang).
+#   ./soft-shutdown.sh                semua app, miner dulu (dipakai drop-in systemd)
+#   ./soft-shutdown.sh cointmu-node   hanya app yang disebut
+set -euo pipefail
+cd "$(dirname "$0")"
+export PATH="@NODE_BIN@:$PATH"
+
+APPS=(cointmu-miner cointmu-node)  # urutan penting: miner dulu; app yang tidak ada dilewati
+[ $# -gt 0 ] && APPS=("$@")
+
+pm2_field() {  # $1 nama app, $2 field pm2_env (status, pm_err_log_path, ...)
+  pm2 jlist | node -e '
+    const [name, field] = process.argv.slice(1);
+    const app = JSON.parse(require("fs").readFileSync(0)).find((p) => p.name === name);
+    console.log(app ? app.pm2_env[field] : "missing");' "$1" "$2"
+}
+
+stop_app() {  # return 1 kalau geth tidak menulis "Blockchain stopped"
+  local name=$1 status log offset
+  status=$(pm2_field "$name" status)
+  if [ "$status" != online ]; then
+    echo "$name: status '$status', skip"
+    return 0
+  fi
+  log=$(pm2_field "$name" pm_err_log_path)  # geth log ke stderr
+  offset=$(stat -c %s "$log")
+  echo "$name: stopping (maks 60s)..."
+  pm2 stop "$name" >/dev/null
+  # Cek hanya baris log yang muncul setelah stop, bukan sisa shutdown sebelumnya.
+  if tail -c +"$((offset + 1))" "$log" | grep -q "Blockchain stopped"; then
+    echo "$name: berhenti bersih"
+  else
+    echo "$name: TIDAK bersih, 'Blockchain stopped' tidak ada di log. Cek: pm2 logs $name" >&2
+    return 1
+  fi
+}
+
+failed=0
+for app in "${APPS[@]}"; do
+  stop_app "$app" || failed=1
+done
+
+if [ "$failed" -ne 0 ]; then
+  echo "Soft shutdown selesai dengan ERROR." >&2
+  exit 1
+fi
+echo "Semua node berhenti bersih. Aman untuk poweroff: sudo poweroff"

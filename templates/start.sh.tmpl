@@ -1,0 +1,16 @@
+#!/bin/bash
+# CointMU @ROLE@ @NAME@. Dibuat oleh CointMU-Node scripts/new-node.sh --role @ROLE@.
+# Ubah lewat kit, bukan manual. Peer statis: @DATADIR@/geth/static-nodes.json (scripts/sync-peers.sh).
+# Nodekey: @DATADIR@/geth/nodekey (dibaca geth otomatis; dibuat geth bila belum ada).
+cd "$(dirname "$0")"
+exec @NICE@@GETH@ \
+  --datadir ./@DATADIR@ \
+  --identity @NAME@ \
+  --networkid 1912 \
+  --syncmode full \
+  --port @P2P_PORT@ \
+  --nat extip:@IP@ \
+  --bootnodes '@BOOTNODES@' \
+  --http --http.addr @HTTP_ADDR@ --http.port @RPC_PORT@ --http.api eth,net,web3 \
+  --http.vhosts '@VHOSTS@' \
+  --authrpc.addr 127.0.0.1 --authrpc.port @AUTHRPC_PORT@@MINE_FLAGS@

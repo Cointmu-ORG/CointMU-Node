@@ -1,0 +1,10 @@
+nodekey*
+*.nodekey
+*.key
+.env
+.env.*
+secrets/
+.cointmu-secrets/
+node-data/
+*-data/
+*-data-v2/

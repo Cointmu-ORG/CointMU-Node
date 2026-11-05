@@ -1,0 +1,9 @@
+# Drop-in pm2-@USER@.service: hentikan geth dengan bersih sebelum pm2 mematikan semuanya.
+# Pasang di /etc/systemd/system/pm2-@USER@.service.d/10-soft-shutdown.conf (root:root 0644).
+# "-" = tetap jalankan `pm2 kill` walau soft-shutdown melapor berhenti tidak bersih.
+[Service]
+ExecStop=
+ExecStop=-@DIR@/soft-shutdown.sh
+ExecStop=@PM2@ kill
+# 60 s kill_timeout + margin; default 90 s bisa SIGKILL geth saat menulis state.
+TimeoutStopSec=180
