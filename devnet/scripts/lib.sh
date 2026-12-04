@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Shared helpers for the devnet scripts. Source it; do not run it.
+
+DEVNET_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ENV_FILE="$DEVNET_DIR/config/devnet.env"
+# shellcheck source=../config/devnet.env
+source "$ENV_FILE"
+
+# shellcheck disable=SC2034 # read by the scripts that source this file
+KEYS_VC_DIR="$SECRETS_DIR/keys/vc"
+# shellcheck disable=SC2034
+KEYS_OFFLINE_DIR="$SECRETS_DIR/keys/vc-offline"
+GENESIS_VOLUME="${COMPOSE_PROJECT_NAME}_genesis"
+
+log() { printf '[devnet] %s\n' "$*" >&2; }
+warn() { printf '[devnet] WARN: %s\n' "$*" >&2; }
+die() { printf '[devnet] ERROR: %s\n' "$*" >&2; exit 1; }
+
+require_root() {
+  [[ $EUID -eq 0 ]] || die "run as root (secrets in $SECRETS_DIR are root-only)"
+}
+
+dc() {
+  docker compose --project-directory "$DEVNET_DIR" --env-file "$ENV_FILE" \
+    -f "$DEVNET_DIR/compose.yaml" "$@"
+}
+
+# Runs cast in the pinned Foundry image with the secrets mounted read-only. Root, because the
+# secrets are root-only 0600. Host network reaches the published RPC port.
+cast_run() {
+  docker run --rm --user 0 --network host --entrypoint cast \
+    -v "$SECRETS_DIR:/secrets:ro" "$FOUNDRY_IMAGE" "$@"
+}
+
+rpc_url() { printf 'http://%s:%s' "$HOST_IP" "$RPC_PORT"; }
+beacon_url() { printf 'http://%s:%s' "$HOST_IP" "$BEACON_PORT"; }
+
+# rpc <method> [json params] -> prints the JSON-RPC result.
+rpc() {
+  local params="${2:-[]}"
+  curl -sf -m 5 -H 'Content-Type: application/json' \
+    --data "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$1\",\"params\":$params}" \
+    "$(rpc_url)" | json_get result
+}
+
+# json_get <dotted.path> : reads JSON on stdin (python3, the host has no jq). Numbers in the path
+# index lists. Prints nothing and fails when the path is missing.
+json_get() {
+  python3 -c '
+import json, sys
+v = json.load(sys.stdin)
+for p in sys.argv[1].split("."):
+    v = v[int(p)] if isinstance(v, list) else v[p]
+print(v if isinstance(v, str) else json.dumps(v))
+' "$1"
+}
+
+# Must not create the volume as a side effect: compose has to create it, with its project label.
+genesis_exists() {
+  docker volume inspect "$GENESIS_VOLUME" > /dev/null 2>&1 || return 1
+  docker run --rm -v "$GENESIS_VOLUME:/g:ro" --entrypoint sh "$NGINX_IMAGE" \
+    -c 'test -f /g/metadata/genesis.ssz' 2>/dev/null
+}

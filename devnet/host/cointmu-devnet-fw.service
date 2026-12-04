@@ -1,0 +1,14 @@
+# Re-applies the devnet's DOCKER-USER rules at boot and whenever docker.service restarts.
+# Install: install -m 644 host/cointmu-devnet-fw.service /etc/systemd/system/ && systemctl enable --now cointmu-devnet-fw
+[Unit]
+Description=CointMU devnet LAN-only firewall (DOCKER-USER)
+After=docker.service
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/opt/cointmu-devnet/host/devnet-fw.sh apply
+
+[Install]
+WantedBy=multi-user.target docker.service

@@ -1,0 +1,185 @@
+# CointMU PoS devnet (chain 19129). UI/app testing only, not production.
+# Always run through scripts/*.sh, which pass --env-file config/devnet.env.
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+x-vc: &vc
+  image: ${LIGHTHOUSE_IMAGE}
+  restart: unless-stopped
+  logging: *logging
+  networks: [engine]
+  depends_on:
+    beacon:
+      condition: service_started
+  mem_limit: 512m
+  cpus: 0.5
+  # No --http: the validator/keymanager API stays off.
+  command:
+    - sh
+    - -c
+    - >-
+      exec lighthouse vc --testnet-dir=/genesis/metadata
+      --validators-dir=/keys/validators --secrets-dir=/keys/secrets
+      --beacon-nodes=http://beacon:5052 --init-slashing-protection
+      --suggested-fee-recipient="$$(cat /genesis/metadata/withdrawal_address.txt)"
+
+services:
+  # One-shot: renders EL + CL genesis into the genesis volume. Run by scripts/gen-genesis.sh.
+  genesis:
+    image: ${GENESIS_IMAGE}
+    profiles: [setup]
+    network_mode: none
+    command: ["all"]
+    environment:
+      GENESIS_TIMESTAMP: ${GENESIS_TIMESTAMP:-0}
+      WITHDRAWAL_ADDRESS: ${WITHDRAWAL_ADDRESS:-}
+    volumes:
+      - ./config/values.env:/config/values.env:ro
+      - ./config/mnemonics.yaml:/config/cl/mnemonics.yaml:ro
+      - genesis:/data
+
+  # One-shot: geth init on an empty datadir only. A running geth holds the datadir lock, so a
+  # second init would fail; reset.sh wipes the datadir before a new genesis.
+  geth-init:
+    image: ${GETH_IMAGE}
+    restart: "no"
+    network_mode: none
+    entrypoint: ["sh", "-c"]
+    command:
+      - >-
+        if [ -d /data/geth/chaindata ]; then echo 'datadir already initialised, skipping';
+        else exec geth init --datadir /data --state.scheme path /genesis/metadata/genesis.json; fi
+    volumes:
+      - genesis:/genesis:ro
+      - geth-data:/data
+
+  geth:
+    image: ${GETH_IMAGE}
+    restart: unless-stopped
+    logging: *logging
+    depends_on:
+      geth-init:
+        condition: service_completed_successfully
+    command:
+      - --datadir=/data
+      - --networkid=${CHAIN_ID}
+      - --state.scheme=path
+      - --syncmode=full
+      # Isolated: no discovery, no peers, no bootnodes.
+      - --nodiscover
+      - --maxpeers=0
+      - --http
+      - --http.addr=0.0.0.0
+      - --http.port=8586
+      - --http.api=eth,net,web3
+      - --http.vhosts=${RPC_VHOSTS}
+      - --http.corsdomain=${RPC_CORS}
+      # WS shares the HTTP port.
+      - --ws
+      - --ws.addr=0.0.0.0
+      - --ws.port=8586
+      - --ws.api=eth,net,web3
+      - --ws.origins=${RPC_CORS}
+      # Engine API: only reachable on the internal engine network, never published.
+      - --authrpc.addr=0.0.0.0
+      - --authrpc.port=8551
+      - --authrpc.vhosts=geth
+      - --authrpc.jwtsecret=/secrets/jwt.hex
+    volumes:
+      - geth-data:/data
+      - ${SECRETS_DIR}/jwt.hex:/secrets/jwt.hex:ro
+    networks: [engine, edge]
+    ports:
+      - ${HOST_IP}:${RPC_PORT}:8586
+    mem_limit: 2g
+    cpus: 1.0
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- --header 'Content-Type: application/json' --post-data '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"net_version\",\"params\":[]}' http://localhost:8586 | grep -q result"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  beacon:
+    image: ${LIGHTHOUSE_IMAGE}
+    restart: unless-stopped
+    logging: *logging
+    depends_on:
+      geth:
+        condition: service_started
+    command:
+      - lighthouse
+      - bn
+      - --testnet-dir=/genesis/metadata
+      - --datadir=/data
+      - --execution-endpoint=http://geth:8551
+      - --execution-jwt=/secrets/jwt.hex
+      # Fulu with a single node: custody every data column.
+      - --supernode
+      # Isolated: no boot nodes (none in testnet-dir), no peers, no UPnP, fixed ENR.
+      - --target-peers=0
+      - --disable-upnp
+      - --disable-enr-auto-update
+      - --disable-packet-filter
+      - --http
+      - --http-address=0.0.0.0
+      - --http-port=5052
+    volumes:
+      - genesis:/genesis:ro
+      - beacon-data:/data
+      - ${SECRETS_DIR}/jwt.hex:/secrets/jwt.hex:ro
+    networks: [engine]
+    mem_limit: 3g
+    cpus: 1.0
+
+  # Keys 0-57 and 60-63.
+  vc:
+    <<: *vc
+    volumes:
+      - genesis:/genesis:ro
+      - ${SECRETS_DIR}/keys/vc:/keys
+
+  # Keys 58-59 (0x01). scripts/offline.sh stops this to produce missed attestations.
+  vc-offline:
+    <<: *vc
+    volumes:
+      - genesis:/genesis:ro
+      - ${SECRETS_DIR}/keys/vc-offline:/keys
+
+  # Read-only LAN front for the beacon REST API.
+  beacon-proxy:
+    image: ${NGINX_IMAGE}
+    restart: unless-stopped
+    logging: *logging
+    depends_on:
+      beacon:
+        condition: service_started
+    volumes:
+      # Directory mount: a file mount would keep the old inode after rsync replaces the file.
+      - ./nginx:/etc/nginx/conf.d:ro
+    networks: [engine, edge]
+    ports:
+      - ${HOST_IP}:${BEACON_PORT}:8080
+    mem_limit: 64m
+    cpus: 0.25
+
+networks:
+  # geth<->beacon (Engine API) and vc<->beacon. No route out of the host.
+  engine:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.19.0/24
+  # Carries only the two published ports.
+  edge:
+    ipam:
+      config:
+        - subnet: 172.30.20.0/24
+
+volumes:
+  genesis:
+  geth-data:
+  beacon-data:

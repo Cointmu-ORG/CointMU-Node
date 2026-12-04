@@ -1,0 +1,18 @@
+# Genesis validators, rendered by the generator with envsubst. Mounted at /config/cl/mnemonics.yaml.
+# 0-59: 0x01 (rewards skimmed to test account 0). 60-63: 0x02 compounding (balance grows past 32 ETH).
+- mnemonic: "${EL_AND_CL_MNEMONIC}"
+  name: "execution-withdrawal"
+  start: 0
+  count: 60
+  wd_address: $WITHDRAWAL_ADDRESS
+  wd_prefix: "0x01"
+  balance: $VALIDATOR_BALANCE
+  status: 0
+- mnemonic: "${EL_AND_CL_MNEMONIC}"
+  name: "compounding"
+  start: 60
+  count: 4
+  wd_address: $WITHDRAWAL_ADDRESS
+  wd_prefix: "0x02"
+  balance: $VALIDATOR_BALANCE
+  status: 0
