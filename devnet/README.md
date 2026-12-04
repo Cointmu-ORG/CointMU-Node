@@ -24,7 +24,7 @@ compose.yaml          geth, beacon, vc, vc-offline, beacon-proxy (+ one-shot gen
 config/devnet.env     non-secret settings and pinned images
 config/values.env     genesis-generator overrides (chain ID, forks, slot time, validators)
 config/mnemonics.yaml validator ranges and withdrawal credential types
-nginx/                read-only beacon proxy (GET/HEAD, plus POST only on read-only queries)
+nginx/                read-only beacon proxy (full allowlist in the config header)
 host/                 DOCKER-USER firewall script + systemd unit
 scripts/              up, down, status, logs, reset, seed, offline (+ helpers)
 contracts/            DevToken (ERC-20 CMUT) and DevNft (ERC-721 CMUNFT), with Foundry tests
@@ -48,6 +48,7 @@ rsync -a --delete --exclude contracts/out --exclude contracts/cache \
 | `scripts/logs.sh [service…]` | Follows logs (`docker logs` json-file, 10 MB × 3 per container). |
 | `scripts/reset.sh [--yes]` | Wipes the chain: removes only the volumes declared in `compose.yaml` and the slashing-protection DBs. Then regenerates genesis with a new timestamp and starts again. Secrets are kept, so the addresses stay the same. |
 | `scripts/seed.sh` | Test data: funds 8 test accounts with 100 ETH, sends 20 transfers, deploys CMUT and CMUNFT, mints and moves some. Addresses go to `/var/lib/cointmu-devnet/seed.json`. |
+| `scripts/check-proxy.sh [url]` | Run it from a LAN client. Checks that read-only beacon queries get through, and that writes, block production and keymanager paths get 405. Exits 1 on any mismatch. |
 | `scripts/offline.sh <minutes>` | Stops `vc-offline` (validators 58–59) for that long, so they miss attestations and proposals, then starts it again. To run it detached: `systemd-run --unit cointmu-devnet-offline --collect /opt/cointmu-devnet/scripts/offline.sh 10`. |
 
 Containers use `restart: unless-stopped`, so the devnet comes back after a reboot.

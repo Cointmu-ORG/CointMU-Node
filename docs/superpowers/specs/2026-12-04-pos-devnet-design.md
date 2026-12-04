@@ -187,6 +187,12 @@ for Penpot. Then:
   `rewards/sync_committee/{block}`, `validator/liveness/{epoch}` and
   `validator/duties/{attester,sync}/{epoch}`. Without them the staking UI cannot see missed
   attestations or rewards.
+  - Under `/eth/v*/validator/*`, only duties and liveness are open, for every method. This blocks
+    `GET /eth/v3/validator/blocks/{slot}`, which would make the node build a block.
+  - The keymanager paths (`keystores`, `remotekeys`) return 405 for every method.
+  - Raw paths with `%`, dot segments or `//` return 400. Without that, the check (on the
+    normalised `$uri`) and the path Lighthouse receives (the raw request line) could differ.
+  - `scripts/check-proxy.sh` is the regression check for all of the above.
 - **Seed tip.** Foundry defaults to a 1 wei tip, which is below geth's `--miner.gasprice`
   (1 mwei), so the seed sends with a 0.01 gwei tip. geth keeps its mainnet default.
 - **Keystores.** Made with Lighthouse `account validator recover` from the pinned image, so
