@@ -13,6 +13,7 @@ Kit untuk membuat full node chain CointMU (Geth 1.10.26, network/chain ID 1912, 
 | `scripts/new-node.sh` | Membuat node: preflight, nodekey, `geth init`, start script, static-nodes, PM2. |
 | `scripts/sync-peers.sh` | Memperbarui peer node yang sedang jalan **tanpa restart** (`static-nodes.json` + `admin.addPeer`). |
 | `scripts/preflight.sh` | Cek host: versi geth, NTP, qemu-guest-agent, disk/LVM, port, pm2. Hanya membaca. |
+| `devnet/` | PoS devnet (chain 19129) for UI/app testing only. See [devnet/README.md](devnet/README.md). |
 | `templates/` | Template start script, ecosystem PM2, soft-shutdown, drop-in systemd. |
 
 ## Aturan rahasia

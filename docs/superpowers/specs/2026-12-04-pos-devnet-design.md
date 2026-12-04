@@ -180,6 +180,18 @@ for Penpot. Then:
      separately. `vc` holds 0–57 and 60–63; `vc-offline` holds 58–59.
 6. The `hello-world` image from the egress test was removed (2026-12-04).
 
+## Changes found while building
+
+- **Beacon proxy allowlist.** Beyond `validators` and `validator_balances`, it also allows these
+  POSTs, which read and never change state: `validator_identities`, `rewards/attestations/{epoch}`,
+  `rewards/sync_committee/{block}`, `validator/liveness/{epoch}` and
+  `validator/duties/{attester,sync}/{epoch}`. Without them the staking UI cannot see missed
+  attestations or rewards.
+- **Seed tip.** Foundry defaults to a 1 wei tip, which is below geth's `--miner.gasprice`
+  (1 mwei), so the seed sends with a 0.01 gwei tip. geth keeps its mainnet default.
+- **Keystores.** Made with Lighthouse `account validator recover` from the pinned image, so
+  `eth2-val-tools` is not needed. Mnemonics are generated with `cast wallet new-mnemonic`.
+
 ## Left to the builder (my calls; flag if wrong)
 
 - Keystore tool: `ethpandaops/eth2-val-tools` (pinned) vs Lighthouse `validator-manager`.
