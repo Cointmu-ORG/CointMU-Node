@@ -72,9 +72,11 @@ services:
       - --networkid=${CHAIN_ID}
       - --state.scheme=path
       - --syncmode=full
-      # Isolated: no discovery, no peers, no bootnodes.
+      # No discovery and no bootnodes. Only geth-nimbus dials in (static node), and only from the
+      # internal engine subnet.
       - --nodiscover
-      - --maxpeers=0
+      - --maxpeers=2
+      - --netrestrict=172.30.19.0/24
       - --http
       - --http.addr=0.0.0.0
       - --http.port=8586
@@ -95,10 +97,14 @@ services:
     volumes:
       - geth-data:/data
       - ${SECRETS_DIR}/jwt.hex:/secrets/jwt.hex:ro
-    networks: [engine, edge]
+    networks:
+      engine:
+        # Fixed: geth-nimbus's static node entry names this address.
+        ipv4_address: 172.30.19.250
+      edge: {}
     ports:
       - ${HOST_IP}:${RPC_PORT}:8586
-    mem_limit: 2g
+    mem_limit: 1g
     cpus: 1.0
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- --header 'Content-Type: application/json' --post-data '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"net_version\",\"params\":[]}' http://localhost:8586 | grep -q result"]
@@ -122,8 +128,9 @@ services:
       - --execution-jwt=/secrets/jwt.hex
       # Fulu with a single node: custody every data column.
       - --supernode
-      # Isolated: no boot nodes (none in testnet-dir), no peers, no UPnP, fixed ENR.
-      - --target-peers=0
+      # No boot nodes (none in testnet-dir), no UPnP, fixed ENR. The engine network has no route
+      # out, so the only possible peer is the nimbus service, which dials in.
+      - --target-peers=4
       - --disable-upnp
       - --disable-enr-auto-update
       - --disable-packet-filter
@@ -140,8 +147,11 @@ services:
       - genesis:/genesis:ro
       - beacon-data:/data
       - ${SECRETS_DIR}/jwt.hex:/secrets/jwt.hex:ro
-    networks: [engine]
-    mem_limit: 3g
+    networks:
+      engine:
+        # Fixed: nimbus dials this address as its direct peer.
+        ipv4_address: 172.30.19.251
+    mem_limit: 2g
     cpus: 1.0
 
   # Keys 0-57 and 60-63.
@@ -154,6 +164,8 @@ services:
   # Keys 58-59 (0x01). scripts/offline.sh stops this to produce missed attestations.
   vc-offline:
     <<: *vc
+    # Two keys use ~22 MiB anonymous memory.
+    mem_limit: 256m
     volumes:
       - genesis:/genesis:ro
       - ${SECRETS_DIR}/keys/vc-offline:/keys
@@ -176,7 +188,8 @@ services:
     cpus: 0.25
 
 networks:
-  # geth<->beacon (Engine API) and vc<->beacon. No route out of the host.
+  # geth<->beacon (Engine API) and vc<->beacon. No route out of the host. Fixed addresses sit at
+  # .250-.253, far above the ones Docker hands out from .2 upwards.
   engine:
     internal: true
     ipam:
