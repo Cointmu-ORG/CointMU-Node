@@ -18,7 +18,8 @@ x-vc: &vc
       condition: service_started
   mem_limit: 512m
   cpus: 0.5
-  # No --http: the validator/keymanager API stays off.
+  # No --http: the validator/keymanager API stays off. No log files: the datadir is the container
+  # layer, and stdout already goes to the rotated json-file log.
   command:
     - sh
     - -c
@@ -27,6 +28,7 @@ x-vc: &vc
       --validators-dir=/keys/validators --secrets-dir=/keys/secrets
       --beacon-nodes=http://beacon:5052 --init-slashing-protection
       --suggested-fee-recipient="$$(cat /genesis/metadata/withdrawal_address.txt)"
+      --logfile-max-number=0
 
 services:
   # One-shot: renders EL + CL genesis into the genesis volume. Run by scripts/gen-genesis.sh.
@@ -128,6 +130,12 @@ services:
       - --http
       - --http-address=0.0.0.0
       - --http-port=5052
+      # The file log defaults to debug level, 11 x 200 MB per stream (2.6 GB, rotated every ~3 h
+      # here). stdout keeps info level in the json-file log; the file keeps a short info history.
+      - --logfile-debug-level=info
+      - --logfile-max-number=2
+      - --logfile-max-size=50
+      - --logfile-compress
     volumes:
       - genesis:/genesis:ro
       - beacon-data:/data
