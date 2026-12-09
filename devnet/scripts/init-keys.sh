@@ -56,4 +56,14 @@ dupes="$(comm -12 \
   <(find "$KEYS_OFFLINE_DIR/validators" -mindepth 1 -maxdepth 1 -name '0x*' -printf '%f\n' | sort))"
 [[ -z "$dupes" ]] || die "keys present in both vc and vc-offline: $dupes"
 
+# A key moved to nimbus (move-validators.sh) must be disabled in the vc: never enabled in both.
+if [[ -d "$KEYS_NIMBUS_DIR/validators" ]]; then
+  for dir in "$KEYS_NIMBUS_DIR"/validators/0x*; do
+    [[ -d "$dir" ]] || continue
+    pk="$(basename "$dir")"
+    ! grep -B1 -x -- "  voting_public_key: $pk" "$KEYS_VC_DIR/validators/validator_definitions.yml" \
+      | grep -qx -- "- enabled: true" || die "$pk is enabled in both the vc and nimbus"
+  done
+fi
+
 chmod -R go-rwx "$SECRETS_DIR/keys"
