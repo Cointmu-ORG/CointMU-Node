@@ -9,6 +9,15 @@ sent in chat only, never written to a file; D5 **before** Nimbus: find what grow
 `beacon-data`, tune Lighthouse storage, prove the rate drops, warn on free disk < 5 GB in
 `status.sh` and `check-interop.sh`; D6 OK.
 
+**Task 5 outcome (maintainer decision, 2026-12-09):** the stop rule was narrowed twice: first to
+slashable duties, then to attestations, blocks and attestation aggregates (the sync committee
+family is not slashable). Run 3 then **missed** the live duplicate: Nimbus proposed the block for
+slot 71183 as validator 56, and only the Lighthouse beacon refused the vc's second block. Nothing
+was slashed. The maintainers accepted that exit 129 cannot be proven on this two-node devnet. They
+ruled: no more live doppelganger tests. The app's primary guard is the pre-start liveness check
+(CointMU-App #227, #204), and `move-validators.sh` stops the vc and checks liveness before Nimbus
+starts.
+
 **Goal:** Run a second execution client (geth) and a Nimbus beacon node with in-process
 validators next to the Lighthouse devnet (chain 19129). Move validators 56–57 to Nimbus. Prove
 Nimbus doppelganger detection. Put TLS with SPKI pins on the devnet gateway. Publish the real
