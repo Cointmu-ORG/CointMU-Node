@@ -268,9 +268,12 @@ services:
     volumes:
       # Directory mount: a file mount would keep the old inode after rsync replaces the file.
       - ./nginx:/etc/nginx/conf.d:ro
+      - ${SECRETS_DIR}/tls:/tls:ro
     networks: [engine, edge]
     ports:
       - ${HOST_IP}:${BEACON_PORT}:8080
+      - ${HOST_IP}:${TLS_BEACON_PORT}:8443
+      - ${HOST_IP}:${TLS_RPC_PORT}:8444
     mem_limit: 64m
     cpus: 0.25
 
