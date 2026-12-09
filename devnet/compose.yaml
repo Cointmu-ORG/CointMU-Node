@@ -170,6 +170,93 @@ services:
       - genesis:/genesis:ro
       - ${SECRETS_DIR}/keys/vc-offline:/keys
 
+  # Second execution client, for nimbus. Same pinned geth; engine network only, nothing published.
+  geth-nimbus-init:
+    image: ${GETH_IMAGE}
+    restart: "no"
+    network_mode: none
+    entrypoint: ["sh", "-c"]
+    command:
+      - >-
+        if [ -d /data/geth/chaindata ]; then echo 'datadir already initialised, skipping';
+        else exec geth init --datadir /data --state.scheme path /genesis/metadata/genesis.json; fi
+    volumes:
+      - genesis:/genesis:ro
+      - geth-nimbus-data:/data
+
+  geth-nimbus:
+    image: ${GETH_IMAGE}
+    restart: unless-stopped
+    logging: *logging
+    depends_on:
+      geth-nimbus-init:
+        condition: service_completed_successfully
+    command:
+      - --datadir=/data
+      - --networkid=${CHAIN_ID}
+      - --state.scheme=path
+      - --syncmode=full
+      # Dials geth (static node in the config file); no discovery, engine subnet only.
+      - --config=/config/geth-nimbus.toml
+      - --nodiscover
+      - --maxpeers=2
+      - --netrestrict=172.30.19.0/24
+      - --authrpc.addr=0.0.0.0
+      - --authrpc.port=8551
+      - --authrpc.vhosts=geth-nimbus
+      - --authrpc.jwtsecret=/secrets/jwt.hex
+    volumes:
+      - geth-nimbus-data:/data
+      - ./config/geth-nimbus.toml:/config/geth-nimbus.toml:ro
+      - ${SECRETS_DIR}/jwt-nimbus.hex:/secrets/jwt.hex:ro
+    networks:
+      engine:
+        ipv4_address: 172.30.19.252
+    mem_limit: 768m
+    cpus: 0.5
+
+  # One-shot before nimbus: data dir ownership, Lighthouse peer address, trusted finalized root.
+  nimbus-prep:
+    image: ${NGINX_IMAGE}
+    restart: "no"
+    entrypoint: ["sh", "/scripts/prep.sh"]
+    environment:
+      NIMBUS_UID: ${NIMBUS_UID}
+      LIGHTHOUSE_IP: 172.30.19.251
+    depends_on:
+      beacon:
+        condition: service_started
+    volumes:
+      - ./nimbus:/scripts:ro
+      - nimbus-data:/data
+    networks: [engine]
+
+  # Nimbus beacon node with in-process validators (O5), peered with the Lighthouse beacon.
+  # restart "no": after a doppelganger exit (129) nothing may start it again on its own.
+  nimbus:
+    image: ${NIMBUS_IMAGE}
+    restart: "no"
+    logging: *logging
+    user: "${NIMBUS_UID}:${NIMBUS_UID}"
+    entrypoint: ["sh", "/scripts/start.sh"]
+    depends_on:
+      nimbus-prep:
+        condition: service_completed_successfully
+      geth-nimbus:
+        condition: service_started
+    volumes:
+      - ./nimbus:/scripts:ro
+      - genesis:/genesis:ro
+      - nimbus-data:/data
+      - ${SECRETS_DIR}/keys/nimbus:/keys
+      - ${SECRETS_DIR}/jwt-nimbus.hex:/secrets/jwt.hex:ro
+      - ${SECRETS_DIR}/keymanager-token:/secrets/keymanager-token:ro
+    networks:
+      engine:
+        ipv4_address: 172.30.19.253
+    mem_limit: 1536m
+    cpus: 1.0
+
   # Read-only LAN front for the beacon REST API.
   beacon-proxy:
     image: ${NGINX_IMAGE}
@@ -205,3 +292,5 @@ volumes:
   genesis:
   geth-data:
   beacon-data:
+  geth-nimbus-data:
+  nimbus-data:
