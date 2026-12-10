@@ -37,7 +37,8 @@ HTTP ones. The genesis is never regenerated.
 
 ## Global Constraints
 
-- Access only the devnet host. Never touch Penpot's containers, network, ports, volumes or images.
+- Access only the devnet host. Never touch the containers, networks, ports, volumes or images of other
+  services on the host.
 - No devnet reset. `scripts/reset.sh` and `gen-genesis.sh` must not run: a reset changes the
   genesis and breaks the app's pins (P4).
 - Versions: geth `1.17.11` (commit `8f1cb155`) and Nimbus `26.11.2` (commit `a90a9ded`). These
@@ -75,7 +76,7 @@ HTTP ones. The genesis is never regenerated.
 
 ## A. Resources (measured 2026-12-09 06:55 UTC, read-only)
 
-LXC: 16 GiB RAM, 2 GiB swap (242 MiB used), 4 cores, 30 GB disk with 14 GB free.
+Host: 16 GiB RAM, 2 GiB swap (242 MiB used), 4 cores, 30 GB disk with 14 GB free.
 
 | Container | anon now | anon+cache now | cgroup peak (incl. cache) | cap |
 |---|---|---|---|---|
@@ -85,22 +86,22 @@ LXC: 16 GiB RAM, 2 GiB swap (242 MiB used), 4 cores, 30 GB disk with 14 GB free.
 | devnet vc-offline | 22 MiB | 291 MiB | 391 MiB | 512 MiB |
 | devnet beacon-proxy | 4 MiB | 5 MiB | 10 MiB | 64 MiB |
 | **devnet total** | **0.84 GiB** | | | **6.06 GiB** |
-| Penpot backend | 1703 MiB | 1789 MiB | **11 435 MiB** | none |
-| Penpot other 7 | ~0.7 GiB | | | none |
-| **LXC total** | 3.4 GiB | 7.9 GiB | **13.3 GiB** | 16 GiB |
+| other service, JVM backend | 1703 MiB | 1789 MiB | **11 435 MiB** | none |
+| other service, 7 more containers | ~0.7 GiB | | | none |
+| **host total** | 3.4 GiB | 7.9 GiB | **13.3 GiB** | 16 GiB |
 
 Findings:
 
-- **Penpot is the risk, and it is already a risk today.** The memory note says its peak is 6.8 GB,
-  but the backend cgroup recorded 11.4 GiB at peak (the JVM has no `-Xmx` and no `mem_limit`).
-  11.4 GiB + today's devnet caps of 6.06 GiB = 17.5 GiB, which is more than 16 GiB. We may not
-  touch Penpot, so the only safe rule is this: **the devnet's total caps must not grow**. With
+- **The other service on the host is the risk, and it is already a risk today.** An earlier note
+  put its peak at 6.8 GB, but its backend cgroup recorded 11.4 GiB at peak (the JVM has no `-Xmx`
+  and no `mem_limit`). 11.4 GiB + today's devnet caps of 6.06 GiB = 17.5 GiB, which is more than
+  16 GiB. We may not touch that service, so the only safe rule is this: **the devnet's total caps must not grow**. With
   that rule, Phase N adds no OOM risk that does not already exist.
 - Real devnet usage is low: 0.84 GiB anonymous memory. The caps are mostly page cache headroom.
 - **Disk:** `beacon-data` grew to 3.06 GB in 4.7 days (~0.65 GB/day) and 14 GB are free. With
   Nimbus (estimate ~0.3–0.6 GB/day, **UNVERIFIED**) that is ~12–15 days before the disk is full.
   Pruning is a separate decision (D5).
-- **IO:** the LXC's own IO pressure is 5–8 % full stall (avg60). The host shows 45 % iowait, but
+- **IO:** the host's own IO pressure is 5–8 % full stall (avg60). The hypervisor shows 45 % iowait, but
   most of that comes from other tenants. geth wrote 64 GB in 4 days. A second geth on the same
   disk adds the same write load. Watch for it; it does not block the work.
 - CPU pressure is about 1 %.
@@ -118,7 +119,7 @@ Proposed caps (total 6.06 GiB, the same as today):
 | nimbus | – | 1536m | **UNVERIFIED**: measured in Task 4; stop if anon > 1.2 GiB |
 | **total** | 6.06 GiB | **6.06 GiB** | |
 
-Stop rule: if Nimbus's anonymous memory goes above 1.2 GiB in the first 2 hours, or LXC swap use
+Stop rule: if Nimbus's anonymous memory goes above 1.2 GiB in the first 2 hours, or host swap use
 goes above 1 GiB, stop `nimbus` and `geth-nimbus` and report.
 
 ## B. File structure (CointMU-Node, branch `feat/devnet-nimbus`)
@@ -364,7 +365,7 @@ double vote. In this order, the newcomer is always Nimbus, which is the client u
   pins): the maintainers, after Task 7.
 - **D5. Disk.** ~12–15 days to full at the current rate. Choose now or later: first find what grows
   in `beacon-data` (hot states, freezer or data columns) and tune Lighthouse storage for that, or
-  grow the LXC disk (that is outside this host's access).
+  grow the host's disk (that is outside the devnet's access).
 - **D6. Downtime.** About 4 short restarts of geth/beacon/vc (~1 min each), in one window. OK?
 
 ## E. Rollback
