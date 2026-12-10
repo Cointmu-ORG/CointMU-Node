@@ -109,9 +109,9 @@ To import a test account into a wallet, read it on the host:
 ## Network exposure
 
 - Only `HOST_IP:RPC_PORT` (geth), `HOST_IP:BEACON_PORT` (beacon proxy) and the TLS fronts
-  `TLS_RPC_PORT`/`TLS_BEACON_PORT` (beacon proxy) are published, IPv4 only. The Engine API (8551), the beacons' own
-  5052, the Nimbus keymanager (5053), P2P ports and the validator client API are not published.
-  The Lighthouse validator clients run without `--http`.
+  `TLS_RPC_PORT`/`TLS_BEACON_PORT` (beacon proxy) are published, IPv4 only. The Engine API
+  (8551), the beacons' own 5052, the Nimbus keymanager (5053), P2P ports and the validator client
+  API are not published. The Lighthouse validator clients run without `--http`.
 - Both geths run with `--nodiscover` and no bootnodes, with `--netrestrict` to the `engine`
   network; geth-nimbus peers only with geth (static peer). Nimbus peers only with the Lighthouse
   beacon (`--direct-peer`, discv5 off). Neither beacon has a boot ENR, and all four sit only on
