@@ -10,7 +10,7 @@ readonly STATE_DIR=/var/lib/cointmu-devnet
 install -d -m 755 "$STATE_DIR"
 build_dir="$(mktemp -d)"
 trap 'rm -rf "$build_dir"' EXIT
-cp -r "$DEVNET_DIR/contracts/." "$build_dir"
+cp -R "$DEVNET_DIR/contracts/." "$build_dir"
 
 docker run --rm --user 0 --network host \
   -e RPC_URL="$(rpc_url)" \

@@ -197,7 +197,7 @@ start_node() {
     echo "pm2-$USER.service belum aktif atau daemon pm2 tidak dimiliki systemd: geth TIDAK di-start."
     print_sudo_block; return 0
   fi
-  if pm2 jlist | grep -q "\"name\":\"$APP\""; then
+  if grep -q "\"name\":\"$APP\"" <<<"$(pm2 jlist)"; then  # no pipe: grep -q + pipefail races
     echo "$APP sudah terdaftar di pm2: tidak di-start ulang. Perubahan berlaku setelah soft restart:"
     echo "  $dir/soft-shutdown.sh $APP && pm2 delete $APP && pm2 start $dir/ecosystem-$role.config.js && pm2 save"; return 0
   fi
