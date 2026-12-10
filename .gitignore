@@ -8,3 +8,9 @@ secrets/
 node-data/
 *-data/
 *-data-v2/
+
+# Host-specific devnet settings (see devnet/config/host.env.example).
+devnet/config/host.env
+# Real peer list and kit settings (see bootnodes.example.txt and kit.env.example).
+/bootnodes.txt
+/kit.env

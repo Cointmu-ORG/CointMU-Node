@@ -1,8 +1,9 @@
 # CointMU PoS devnet
 
 A throwaway proof-of-stake chain for **UI and app testing only, not production**. It has no link
-to chain 1912. It runs on `10.64.24.151`, next to Penpot, as its own compose project
-(`cointmu-devnet`) with its own networks, volumes and resource limits.
+to chain 1912. It runs on one LAN host as its own compose project (`cointmu-devnet`) with its own
+networks, volumes and resource limits. `HOST_IP`, `RPC_PORT` and `BEACON_PORT` below come from
+`config/host.env` (see [Host settings](#host-settings)).
 
 | | |
 |---|---|
@@ -11,8 +12,8 @@ to chain 1912. It runs on `10.64.24.151`, next to Penpot, as its own compose pro
 | Slot time | 6 s (mainnet preset otherwise): epoch ≈ 3.2 min, finality ≈ 6–7 min |
 | Validators | 64 × 32 ETH. Indices 0–59 `0x01`, 60–63 `0x02` (compounding). All withdraw to test account 0 |
 | Deposit contract | `0x00000000219ab540356cBB839Cbe05303d7705Fa` (in genesis) |
-| Execution RPC (HTTP + WS) | `http://10.64.24.151:8586`, `ws://10.64.24.151:8586`. Namespaces `eth,net,web3` only |
-| Beacon REST API (read-only) | `http://10.64.24.151:8587` |
+| Execution RPC (HTTP + WS) | `http://HOST_IP:RPC_PORT`, `ws://HOST_IP:RPC_PORT`. Namespaces `eth,net,web3` only |
+| Beacon REST API (read-only) | `http://HOST_IP:BEACON_PORT` |
 
 Versions and digests: [versions.md](versions.md). Design and plan:
 `docs/superpowers/specs/2026-12-04-pos-devnet-design.md` and `docs/superpowers/plans/2026-12-04-pos-devnet.md`.
@@ -22,6 +23,7 @@ Versions and digests: [versions.md](versions.md). Design and plan:
 ```
 compose.yaml          geth, beacon, vc, vc-offline, beacon-proxy (+ one-shot genesis, geth-init)
 config/devnet.env     non-secret settings and pinned images
+config/host.env.example  template for config/host.env (untracked): host address, ports, firewall ranges
 config/values.env     genesis-generator overrides (chain ID, forks, slot time, validators)
 config/mnemonics.yaml validator ranges and withdrawal credential types
 nginx/                read-only beacon proxy (full allowlist in the config header)
@@ -30,14 +32,35 @@ scripts/              up, down, status, logs, reset, seed, offline (+ helpers)
 contracts/            DevToken (ERC-20 CMUT) and DevNft (ERC-721 CMUNFT), with Foundry tests
 ```
 
+## Host settings
+
+Everything specific to the host's network lives in `config/host.env`, which git ignores. Create it
+once on the host from the template, then fill in the real values:
+
+```bash
+cp /opt/cointmu-devnet/config/host.env.example /opt/cointmu-devnet/config/host.env
+chmod 600 /opt/cointmu-devnet/config/host.env
+```
+
+| Key | Meaning |
+|---|---|
+| `HOST_IP` | LAN IPv4 address the published ports bind to |
+| `RPC_PORT`, `BEACON_PORT` | Published ports for geth RPC and the beacon proxy |
+| `RPC_VHOSTS` | geth `--http.vhosts`: the host address and `localhost` |
+| `GATEWAY_IP` | LAN gateway, dropped by the firewall (see [Network exposure](#network-exposure)) |
+| `ALLOWED_SOURCES` | IPv4 ranges (space separated) allowed to reach the published ports |
+
+Every script stops with an error when the file or one of these values is missing.
+
 ## Operations
 
 The scripts run **on the host as root**, from `/opt/cointmu-devnet`. Deploy or update the code
-from a checkout like this (the host needs no git credentials):
+from a checkout like this (the host needs no git credentials). The `config/host.env` exclude keeps
+`--delete` from removing the host's settings:
 
 ```bash
-rsync -a --delete --exclude contracts/out --exclude contracts/cache \
-  -e 'ssh -p 1912' devnet/ root@10.64.24.151:/opt/cointmu-devnet/
+rsync -a --delete --exclude contracts/out --exclude contracts/cache --exclude config/host.env \
+  -e 'ssh -p <ssh port>' devnet/ root@<devnet host>:/opt/cointmu-devnet/
 ```
 
 | Command | What it does |
@@ -48,7 +71,7 @@ rsync -a --delete --exclude contracts/out --exclude contracts/cache \
 | `scripts/logs.sh [service…]` | Follows logs (`docker logs` json-file, 10 MB × 3 per container). |
 | `scripts/reset.sh [--yes]` | Wipes the chain: removes only the volumes declared in `compose.yaml` and the slashing-protection DBs. Then regenerates genesis with a new timestamp and starts again. Secrets are kept, so the addresses stay the same. |
 | `scripts/seed.sh` | Test data: funds 8 test accounts with 100 ETH, sends 20 transfers, deploys CMUT and CMUNFT, mints and moves some. Addresses go to `/var/lib/cointmu-devnet/seed.json`. |
-| `scripts/check-proxy.sh [url]` | Run it from a LAN client. Checks that read-only beacon queries get through, and that writes, block production and keymanager paths get 405. Exits 1 on any mismatch. |
+| `scripts/check-proxy.sh [url]` | Run it from a LAN client. Without a url it uses `HOST_IP:BEACON_PORT` from `config/host.env`. Checks that read-only beacon queries get through, and that writes, block production and keymanager paths get 405. Exits 1 on any mismatch. |
 | `scripts/offline.sh <minutes>` | Stops `vc-offline` (validators 58–59) for that long, so they miss attestations and proposals, then starts it again. To run it detached: `systemd-run --unit cointmu-devnet-offline --collect /opt/cointmu-devnet/scripts/offline.sh 10`. |
 
 Containers use `restart: unless-stopped`, so the devnet comes back after a reboot.
@@ -71,28 +94,24 @@ To import a test account into a wallet, read it on the host:
 
 ## Network exposure
 
-- Only `10.64.24.151:8586` (geth) and `10.64.24.151:8587` (beacon proxy) are published, IPv4 only.
+- Only `HOST_IP:RPC_PORT` (geth) and `HOST_IP:BEACON_PORT` (beacon proxy) are published, IPv4 only.
   The Engine API (8551), the beacon's own 5052, P2P ports and the validator client API are not
   published. The validator clients run without `--http`.
 - geth runs with `--nodiscover --maxpeers 0` and no bootnodes. The beacon node has no boot ENR and
   sits only on the `engine` network, which is `internal` (no route out).
 - Docker-published ports **skip ufw**, so the LAN limit lives in `DOCKER-USER` (`host/devnet-fw.sh`).
-  New connections to 8586/8587 jump to chain `CMU-DEVNET`, which:
-  1. drops source `10.64.24.1` (the gateway; see below),
-  2. allows `10.64.0.0/16` and `10.69.0.0/16`,
+  New connections to `RPC_PORT`/`BEACON_PORT` jump to chain `CMU-DEVNET`, which:
+  1. drops source `GATEWAY_IP` (see below),
+  2. allows the ranges in `ALLOWED_SOURCES`,
   3. drops everything else.
 
   `cointmu-devnet-fw.service` re-applies the rules at boot and whenever Docker restarts.
-  `host/devnet-fw.sh check` verifies them. The rules touch nothing else: Penpot's ports, ufw and
-  1912 are unchanged.
+  `host/devnet-fw.sh check` verifies them. The rules touch nothing else: the ports of other
+  services on the host and ufw are unchanged.
 
-> **Rizki: please confirm on the gateway (10.64.24.1) that no port forward / NAT exists from
-> outside to 10.64.24.151:8586 or :8587.** A forward that masquerades as the gateway is dropped by
-> rule 1, but one that keeps the original public source IP is the only thing that would decide
-> reachability. I could not check this: the gateway is out of scope for this work.
-
-ZeroTier clients reach the devnet as `10.64.24.110` (the ZT gateway's masquerade), which is
-allowed.
+A port forward on the gateway that masquerades as the gateway is dropped by rule 1. A forward that
+keeps the original public source IP is not, so make sure the gateway has no port forward to
+`HOST_IP:RPC_PORT` or `HOST_IP:BEACON_PORT`.
 
 ## Resource limits
 
@@ -104,8 +123,7 @@ allowed.
 | vc-offline | 512 MB | 0.5 |
 | beacon-proxy | 64 MB | 0.25 |
 
-The total cap is ≈ 6.1 GB and 3.25 CPU. The worst case with Penpot's observed peak (6.8 GB) is
-≈ 12.9 GB of the host's 16 GB.
+The total cap is ≈ 6.1 GB and 3.25 CPU. Leave headroom for anything else that runs on the host.
 
 ## Known behaviour
 

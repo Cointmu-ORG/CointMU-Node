@@ -3,17 +3,30 @@
 # lives in DOCKER-USER, which Docker consults before its own forwarding rules.
 #
 #   DOCKER-USER: new traffic to HOST_IP:RPC_PORT / HOST_IP:BEACON_PORT -> CMU-DEVNET
-#   CMU-DEVNET:  DROP from the gateway (a forwarded+masqueraded connection would look like LAN)
-#                RETURN (allow) from the allowed LAN ranges
+#   CMU-DEVNET:  DROP from GATEWAY_IP (a forwarded+masqueraded connection would look like LAN)
+#                RETURN (allow) from the ALLOWED_SOURCES ranges
 #                DROP everything else
 #
+# GATEWAY_IP and ALLOWED_SOURCES come from config/host.env.
 # Usage: devnet-fw.sh apply|remove|check. IPv4 only: the ports are not published on IPv6.
 set -euo pipefail
 source "$(dirname "$0")/../scripts/lib.sh"
 
 readonly CHAIN=CMU-DEVNET
-readonly GATEWAY_IP=10.64.24.1
-readonly ALLOWED_SOURCES=(10.64.0.0/16 10.69.0.0/16)
+readonly IPV4_RE='^([0-9]{1,3}\.){3}[0-9]{1,3}$'
+readonly IPV4_CIDR_RE='^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$'
+read -ra ALLOWED_RANGES <<< "${ALLOWED_SOURCES:-}"
+readonly ALLOWED_RANGES
+
+# Fails before any rule changes: a chain flushed and then left half-built could miss its DROP.
+validate_config() {
+  [[ "${GATEWAY_IP:-}" =~ $IPV4_RE ]] || die "GATEWAY_IP in config/host.env must be one IPv4 address"
+  ((${#ALLOWED_RANGES[@]} > 0)) || die "ALLOWED_SOURCES in config/host.env is empty"
+  local src
+  for src in "${ALLOWED_RANGES[@]}"; do
+    [[ "$src" =~ $IPV4_CIDR_RE ]] || die "ALLOWED_SOURCES entry is not an IPv4 range (a.b.c.d/n): $src"
+  done
+}
 
 # Only the original direction: replies share the conntrack tuple and must not be matched.
 jump_rule() {
@@ -21,10 +34,11 @@ jump_rule() {
 }
 
 apply() {
+  validate_config
   iptables -N "$CHAIN" 2>/dev/null || iptables -F "$CHAIN"
   iptables -A "$CHAIN" -s "$GATEWAY_IP" -j DROP
   local src
-  for src in "${ALLOWED_SOURCES[@]}"; do
+  for src in "${ALLOWED_RANGES[@]}"; do
     iptables -A "$CHAIN" -s "$src" -j RETURN
   done
   iptables -A "$CHAIN" -j DROP
@@ -48,6 +62,7 @@ remove() {
 }
 
 check() {
+  validate_config
   local port ok=0
   for port in "$RPC_PORT" "$BEACON_PORT"; do
     # shellcheck disable=SC2046

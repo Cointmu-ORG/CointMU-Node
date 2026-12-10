@@ -7,7 +7,8 @@ Kit untuk membuat full node chain CointMU (Geth 1.10.26, network/chain ID 1912, 
 
 | Path | Fungsi |
 |---|---|
-| `bootnodes.txt` | Daftar enode **publik** semua node + nama dan etherbase (komentar). Sumber `--bootnodes` dan `static-nodes.json`. |
+| `bootnodes.example.txt` | Template (nilai palsu) untuk `bootnodes.txt`: daftar enode **publik** semua node + nama dan etherbase (komentar). `bootnodes.txt` adalah sumber `--bootnodes` dan `static-nodes.json`; file ini tidak di-commit. |
+| `kit.env.example` | Template untuk `kit.env` (tidak di-commit): rentang IP yang boleh mengakses RPC publik (`CMU_RPC_ALLOW_CIDR`). |
 | `genesis.json` | Genesis chain 1912 (sama dengan CointMU-APP `resources/genesis.json`). |
 | `scripts/gen-nodekey.sh` | Membuat nodekey baru di folder rahasia, mencetak kunci publik/enode (bukan kuncinya). |
 | `scripts/new-node.sh` | Membuat node: preflight, nodekey, `geth init`, start script, static-nodes, PM2. |
@@ -16,12 +17,24 @@ Kit untuk membuat full node chain CointMU (Geth 1.10.26, network/chain ID 1912, 
 | `devnet/` | PoS devnet (chain 19129) for UI/app testing only. See [devnet/README.md](devnet/README.md). |
 | `templates/` | Template start script, ecosystem PM2, soft-shutdown, drop-in systemd. |
 
+## Konfigurasi host (tidak di-commit)
+
+Nilai yang khusus untuk jaringan Anda (IP node, rentang LAN) tidak disimpan di repo:
+
+```bash
+cp bootnodes.example.txt bootnodes.txt   # lalu isi enode node asli
+cp kit.env.example kit.env               # lalu isi CMU_RPC_ALLOW_CIDR
+```
+
+`kit.env` dibaca oleh `new-node.sh`; nilai yang sudah ada di environment menang. Contoh di bawah
+memakai alamat dokumentasi (`192.0.2.0/24`, RFC 5737).
+
 ## Aturan rahasia
 
 - Nodekey = kunci privat identitas node. **Jangan** dicetak, di-commit, atau dikirim lewat chat.
 - Nodekey baru disimpan di luar repo: `~/.cointmu-secrets/nodekeys/` (direktori 0700, file 0600).
   Lokasi bisa diganti dengan `CMU_SECRETS_DIR`.
-- `.gitignore` menolak `nodekey*`, `*.key`, `.env`, dan datadir. Yang boleh dicatat hanya enode publik.
+- `.gitignore` menolak `nodekey*`, `*.key`, `.env`, `bootnodes.txt`, `kit.env`, dan datadir. Yang boleh dicatat hanya enode publik.
 - Etherbase harus **unik per miner**. Dua miner dengan etherbase sama menghasilkan blok kosong
   dengan state root identik, dan geth menolak reorg ("Sidechain ghost-state attack", insiden 2026-11-04).
   `new-node.sh` menolak etherbase yang sudah tercatat untuk node lain di `bootnodes.txt`.
@@ -29,7 +42,7 @@ Kit untuk membuat full node chain CointMU (Geth 1.10.26, network/chain ID 1912, 
 ## Membuat nodekey
 
 ```bash
-scripts/gen-nodekey.sh --name server114 --ip 10.64.24.114
+scripts/gen-nodekey.sh --name node-c --ip 192.0.2.13
 ```
 
 Memakai `bootnode -genkey` bila tersedia, selain itu openssl. Kunci publik diverifikasi silang
@@ -40,7 +53,7 @@ Salin baris enode yang dicetak ke `bootnodes.txt` dengan komentar `# <nama> ... 
 
 Syarat: geth 1.10.26 (`--geth PATH` atau di PATH), Node.js + pm2 untuk user itu.
 
-Node dan miner adalah **proses terpisah** (pola server101): satu host menjalankan proses node
+Node dan miner adalah **proses terpisah**: satu host menjalankan proses node
 (melayani P2P dan RPC, tidak menambang) dan, bila host ikut menambang, satu proses miner.
 
 | role | app pm2 | datadir | P2P | HTTP RPC | authrpc | mining |
@@ -50,31 +63,31 @@ Node dan miner adalah **proses terpisah** (pola server101): satu host menjalanka
 
 ```bash
 # Lihat dulu dengan --dry-run, lalu jalankan perintah yang sama tanpa --dry-run.
-scripts/new-node.sh --role node  --name server114 --ip 10.64.24.114 --nodekey ~/server114.nodekey
-scripts/new-node.sh --role miner --name server114-miner --ip 10.64.24.114 \
-  --mine --etherbase 0x... --threads 1 --nodekey ~/server114-miner.nodekey
+scripts/new-node.sh --role node  --name node-c --ip 192.0.2.13 --nodekey ~/node-c.nodekey
+scripts/new-node.sh --role miner --name node-c-miner --ip 192.0.2.13 \
+  --mine --etherbase 0x... --threads 1 --nodekey ~/node-c-miner.nodekey
 ```
 
 Jangan menjalankan dua proses yang menambang dengan etherbase yang sama, termasuk sesaat saat
 migrasi (lihat Aturan rahasia).
 
 Opsi lain: `--rpc-port`, `--p2p-port` (default per role), `--dir` (~/cointmu-network),
-`--vhosts` (default `localhost,127.0.0.1`, sama dengan server101). Tanpa `--nodekey`, nodekey dibuat
+`--vhosts` (default `localhost,127.0.0.1`). Tanpa `--nodekey`, nodekey dibuat
 otomatis saat `geth init`, lalu enode dicetak setelah start.
 
 Pertama kali dijalankan, kit menulis semua file tetapi **belum** men-start geth. Kit lalu mencetak
 blok sudo (`pm2 startup` + drop-in soft-shutdown) untuk dijalankan admin. Sesudah itu ulangi perintah
 yang sama, dan geth akan di-start. Alasannya: daemon pm2 harus dimiliki `pm2-<user>.service`, supaya
-saat reboot geth dihentikan bersih (insiden server101 2026-10-23: chain kembali ke genesis).
+saat reboot geth dihentikan bersih (insiden 2026-10-23: chain kembali ke genesis).
 
 Yang dihasilkan di `--dir`: `start-<role>.sh`, `ecosystem-<role>.config.js` (app `cointmu-<role>`,
 kill_timeout 60 s, SIGINT, min_uptime, max_restarts, exp_backoff), `soft-shutdown.sh`,
 `pm2-soft-shutdown.conf`, `<role>-data/` (+ `geth/static-nodes.json`, `geth/nodekey`).
 
-RPC publik: nginx `:8585` -> geth `127.0.0.1:8545` (`eth,net,web3`), allow `10.0.0.0/8` dan `127.0.0.1`, config sama dengan server101 (`templates/nginx-rpc.conf.tmpl`). Ubah template ini (mis. rate limit), lalu pasang ulang di semua host.
+RPC publik: nginx `:8585` -> geth `127.0.0.1:8545` (`eth,net,web3`), allow `CMU_RPC_ALLOW_CIDR` dan `127.0.0.1` (`templates/nginx-rpc.conf.tmpl`). Ubah template ini (mis. rate limit), lalu pasang ulang di semua host.
 
 Catatan vhosts: geth hanya memeriksa Host yang berupa **nama**. Host berupa IP selalu lolos
-(teruji 2026-11-04). Akses `http://10.64.24.x:8585` berjalan tanpa `*`, sedangkan nama DNS ditolak (403).
+(teruji 2026-11-04). Akses `http://<IP node>:8585` berjalan tanpa `*`, sedangkan nama DNS ditolak (403).
 
 ## Menambah node tanpa restart node lain
 
@@ -95,3 +108,7 @@ Catatan vhosts: geth hanya memeriksa Host yang berupa **nama**. Host berupa IP s
 pm2 start ~/cointmu-network/ecosystem-node.config.js && pm2 save
 ```
 Jangan `kill -9` geth. Jangan menjalankan perintah pm2 saat `pm2-<user>.service` sedang berhenti.
+
+## Lisensi dan keamanan
+
+MIT, lihat [LICENSE](LICENSE). Laporkan kerentanan secara privat, lihat [SECURITY.md](SECURITY.md).

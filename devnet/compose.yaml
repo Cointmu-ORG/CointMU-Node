@@ -1,5 +1,6 @@
 # CointMU PoS devnet (chain 19129). UI/app testing only, not production.
-# Always run through scripts/*.sh, which pass --env-file config/devnet.env.
+# Always run through scripts/*.sh, which pass --env-file config/devnet.env and export the
+# host-specific values from config/host.env (HOST_IP, RPC_PORT, BEACON_PORT, RPC_VHOSTS).
 
 x-logging: &logging
   driver: json-file

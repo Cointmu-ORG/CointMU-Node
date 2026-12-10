@@ -2,10 +2,13 @@
 # Checks the beacon proxy allowlist from a LAN client. Read-only queries must reach Lighthouse
 # (any status except 405/400 from nginx); write and keymanager endpoints must get 405, odd raw
 # paths 400. Exits 1 on any mismatch.
-# Usage: check-proxy.sh [beacon url]   (default http://10.64.24.151:8587)
+# Usage: check-proxy.sh [beacon url]   (default http://$HOST_IP:$BEACON_PORT from config/host.env)
 set -uo pipefail
 
-readonly BASE="${1:-http://10.64.24.151:8587}"
+HOST_ENV_FILE="$(dirname "$0")/../config/host.env"
+# shellcheck source=../config/host.env.example
+[[ -n "${1:-}" || ! -f "$HOST_ENV_FILE" ]] || source "$HOST_ENV_FILE"
+readonly BASE="${1:-http://${HOST_IP:?pass the beacon url, or create config/host.env}:${BEACON_PORT:?BEACON_PORT missing in config/host.env}}"
 failures=0
 
 # request <method> <path> [json body] -> prints "<http code> <by>", where <by> is "nginx" for an

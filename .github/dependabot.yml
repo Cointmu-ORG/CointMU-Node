@@ -1,0 +1,12 @@
+version: 2
+updates:
+  # The repo has no package manifest; the container images are pinned by digest in
+  # devnet/config/devnet.env and updated by hand (devnet/versions.md).
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      # One PR for all actions.
+      actions:
+        patterns: ["*"]

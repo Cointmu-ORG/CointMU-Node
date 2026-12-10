@@ -1,6 +1,6 @@
 # CointMU PoS devnet — design
 
-Date: 2026-12-04. Status: approved by Rizki on 2026-12-04, with the additions listed under
+Date: 2026-12-04. Status: approved by the maintainers on 2026-12-04, with the additions listed under
 "Additions on approval".
 
 ## Intent
@@ -14,7 +14,7 @@ to chain 1912. The CointMU App, MobileApp and extension get real data for three 
 
 ## Goals
 
-- A full PoS stack (execution + beacon + validator client) on `10.64.24.151`, in its own compose
+- A full PoS stack (execution + beacon + validator client) on `HOST_IP`, in its own compose
   project, reachable from the LAN only.
 - Reproducible from files in `CointMU-Node/devnet/`. Secrets live on the host, never in the repo.
 - One-command operations: up, down, status, logs, reset, seed, offline.
@@ -27,36 +27,37 @@ to chain 1912. The CointMU App, MobileApp and extension get real data for three 
 
 ## Anti-goals: failure even if the chain runs
 
-- Penpot slows down or its containers, network, volumes, ports or config change.
+- Other services on the host slow down, or their containers, networks, volumes, ports or config
+  change.
 - The devnet peers with, or is reachable as, chain 1912 or any public network.
 - A mnemonic or private key lands in git, or the keys are reused anywhere outside this devnet.
-- RPC or beacon ports reachable from outside 10.64.0.0/16 and 10.69.0.0/16, or the Engine API
+- RPC or beacon ports reachable from outside the `ALLOWED_SOURCES` ranges, or the Engine API
   reachable from the host.
 - The admin/debug/personal/miner/txpool RPC namespaces, or the validator keymanager API, exposed.
 
 ## Constraints (found 2026-12-04)
 
-- Host: LXC 100 `penpot-server`, Ubuntu 24.04, 4 vCPU, 16 GB RAM (11.6 GB available),
+- Host: a shared Linux container that also runs other services. Ubuntu 24.04, 4 vCPU, 16 GB RAM
+  (11.6 GB available),
   2 GB swap, 21 GB free disk, Docker 29.1.3, Compose 2.40.3.
-- Penpot uses about 4.6 GB RAM. Its JVM once peaked at 6.8 GB.
-- Ports in use: 1912 (ssh), 9001 (Penpot), 8025 (Mailpit). 8586 and 8587 are free.
-- ufw is on with default deny inbound. **Docker-published ports skip ufw** (8025 is open without a
-  ufw rule).
+- The other services use about 4.6 GB RAM. They once peaked at 6.8 GB.
+- The devnet ports 8586 and 8587 are free.
+- ufw is on with default deny inbound. **Docker-published ports skip ufw** (another service's port is open without a ufw rule).
 - NAT: there is no NAT rule on the host besides Docker's. All ssh sources in the last 7 days were
-  private (10.64.24.110, 10.69.15.227). The gateway 10.64.24.1 is out of scope, so a port forward
+  private LAN addresses. The gateway is out of scope, so a port forward
   there cannot be ruled out.
 - Only this host may be accessed. No other server is touched.
-- DNS: campus resolver 10.0.4.50. Docker Hub and ghcr.io are reachable.
+- DNS: the LAN resolver. Docker Hub and ghcr.io are reachable.
 
 ## Approaches
 
 | Choice | Picked | Rejected, and why |
 |---|---|---|
 | Genesis tool | ethpandaops `ethereum-genesis-generator` (one-shot container, `values.env` in repo) | Kurtosis `ethereum-package`: needs the Kurtosis engine and manages its own containers and networks, which breaks "own compose project" and is heavier on a shared host |
-| Consensus client | Lighthouse (one image for beacon and validator client; low RAM; `--supernode` for Fulu with one node) | Teku: a second JVM next to Penpot's. Prysm and Nimbus: viable, but Lighthouse has the simplest single-node story |
-| Repo | `devnet/` in `Cointmu-ORG/CointMU-Node` (Rizki's pick) | New repo; `devnet/` in CointMU-App |
-| LAN limit | Bind to `10.64.24.151` + DOCKER-USER rules (Rizki's pick) | Bind only (same exposure as Penpot's 9001) |
-| Base branch | Push the existing node-kit commit `497ac68` as `main`, then PR `feat/pos-devnet` (Rizki's pick) | Push as `master`; Rizki pushes the base |
+| Consensus client | Lighthouse (one image for beacon and validator client; low RAM; `--supernode` for Fulu with one node) | Teku: a second JVM next to another service's JVM on the host. Prysm and Nimbus: viable, but Lighthouse has the simplest single-node story |
+| Repo | `devnet/` in `Cointmu-ORG/CointMU-Node` (maintainers' pick) | New repo; `devnet/` in CointMU-App |
+| LAN limit | Bind to `HOST_IP` + DOCKER-USER rules (maintainers' pick) | Bind only (same exposure as the host's other published ports) |
+| Base branch | Push the existing node-kit commit `497ac68` as `main`, then PR `feat/pos-devnet` (maintainers' pick) | Push as `master`; the maintainers push the base |
 
 ## Decided
 
@@ -88,26 +89,26 @@ The builder resolves the digests and records them in `devnet/versions.md` and th
   - `engine`: `internal: true`. Carries geth↔beacon traffic (Engine API on 8551 + JWT) and
     validator client↔beacon traffic.
   - `edge`: carries only the published ports.
-  - Both get explicit subnets that do not overlap `172.17/16`, `172.18/16` (Penpot) or `10.64/16`.
+  - Both get explicit subnets that do not overlap Docker's default bridge, other compose networks on the host, or the LAN.
 
 **Ports and APIs**
 
-- `10.64.24.151:8586`: geth HTTP and WS on the same port. `eth,net,web3` only.
+- `HOST_IP:RPC_PORT`: geth HTTP and WS on the same port. `eth,net,web3` only.
   `http.vhosts`, `http.corsdomain` and `ws.origins` are explicit lists kept in
   `devnet/config/devnet.env`. Default: the host IP and `http://localhost:5173`.
-- `10.64.24.151:8587`: nginx in front of the beacon REST API. It allows `GET`/`HEAD` (including the
+- `HOST_IP:BEACON_PORT`: nginx in front of the beacon REST API. It allows `GET`/`HEAD` (including the
   SSE stream `/eth/v1/events`). It allows `POST` only on the two read endpoints
   `/eth/v1/beacon/states/{id}/validators` and `/eth/v1/beacon/states/{id}/validator_balances`.
   Everything else returns 405.
 - The validator client HTTP API and keymanager API are disabled or unpublished. The beacon's own
   port 5052 is not published.
-- Firewall: rules in the `DOCKER-USER` chain (IPv4) match `--ctorigdst 10.64.24.151` and
-  `--ctorigdstport 8586|8587`. They ACCEPT from `10.64.0.0/16` and `10.69.0.0/16` and DROP the
+- Firewall: rules in the `DOCKER-USER` chain (IPv4) match `--ctorigdst HOST_IP` and
+  `--ctorigdstport 8586|8587`. They ACCEPT from the `ALLOWED_SOURCES` ranges and DROP the
   rest.
   - The rules are applied idempotently by `devnet/host/devnet-fw.sh`.
   - A systemd oneshot `cointmu-devnet-fw.service` (After/BindsTo `docker.service`) re-applies them
     after reboot.
-  - No ufw change, and no rule touches 9001, 8025 or 1912.
+  - No ufw change, and no rule touches the ports of other services or ssh.
   - IPv6 is not published.
 
 **Keys and secrets** (host only, `/opt/cointmu-devnet-secrets/`, dir 0700, files 0600, owned by
@@ -149,8 +150,7 @@ Total cap: about 6.1 GB and 3.25 CPU. The CPU limits are ceilings, not reservati
 - `offline <minutes>`: stop `vc-offline` for that long, so 2 validators show missed attestations,
   then start it again.
 
-**Proof to report:** versions and digests, chain ID, URLs, and resource use against what is left
-for Penpot. Then:
+**Proof to report:** versions and digests, chain ID, URLs, and resource use against what is left for the other services on the host. Then:
 
 - `eth_chainId`, and `eth_blockNumber` rising every slot.
 - `/eth/v1/node/syncing`.
@@ -161,16 +161,15 @@ for Penpot. Then:
 
 ## Additions on approval (2026-12-04)
 
-1. **Firewall.** Before the ACCEPT rules, `DOCKER-USER` gets a DROP for source `10.64.24.1` (the
+1. **Firewall.** Before the ACCEPT rules, `DOCKER-USER` gets a DROP for source `GATEWAY_IP` (the
    gateway) on 8586/8587. A gateway port forward with masquerade would otherwise arrive as an
-   allowed 10.64 source. The README tells Rizki to confirm that the gateway has no forward to
-   8586/8587. The ZeroTier gateway's masquerade arrives as `10.64.24.110`, so it is unaffected.
-2. **Time.** The host reports `System clock synchronized: yes` with `NTP service: inactive`. That
-   is expected in LXC: the clock is the Proxmox host's kernel clock. `status` prints
+   allowed LAN source. The README tells the maintainers to confirm that the gateway has no forward to
+   8586/8587.
+2. **Time.** The host reports `System clock synchronized: yes` with `NTP service: inactive`. That is expected in a container: the clock is the hypervisor host's kernel clock. `status` prints
    `NTPSynchronized` and warns when it is `no`.
 3. **Disk.** `status` prints the size of each `cointmu-devnet` volume and the free disk, and warns
    when free disk is below 5 GB.
-4. **RAM.** The report computes the worst case: Penpot peak 6.8 GB + devnet caps 6.1 GB, against
+4. **RAM.** The report computes the worst case: other services' peak 6.8 GB + devnet caps 6.1 GB, against
    16 GB.
 5. **Withdrawal credentials.** These replace the `0x01` line under "Keys and secrets". All point to
    test account 0, and are set at genesis through the generator's `mnemonics.yaml` ranges:

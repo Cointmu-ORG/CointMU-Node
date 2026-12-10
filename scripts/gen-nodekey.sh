@@ -2,7 +2,7 @@
 # Buat nodekey geth baru (32 byte acak, 64 hex tanpa newline, format file nodekey geth).
 # Kunci privat TIDAK pernah dicetak; yang dicetak hanya kunci publik (128 hex) dan enode.
 #
-#   scripts/gen-nodekey.sh --name server113 [--count 1] [--ip 10.64.24.113] [--port 30303]
+#   scripts/gen-nodekey.sh --name node-a [--count 1] [--ip 192.0.2.11] [--port 30303]
 #
 # Hasil: $CMU_SECRETS_DIR/<name>.nodekey (0600) + <name>.pub (publik), direktori 0700.
 # count > 1 -> <name>-1.nodekey ... <name>-N.nodekey. Menolak menimpa file yang sudah ada.

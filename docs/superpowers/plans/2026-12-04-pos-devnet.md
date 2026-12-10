@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** A single-host PoS devnet (geth + Lighthouse BN + 2 VCs) on 10.64.24.151, chain 19129,
+**Goal:** A single-host PoS devnet (geth + Lighthouse BN + 2 VCs) on HOST_IP, chain 19129,
 LAN-only, reproducible from `devnet/`.
 
 **Architecture:** One compose project `cointmu-devnet` with two networks (`engine` internal, `edge`
@@ -18,17 +18,17 @@ v6.2.11, eth2-val-tools (keystores and mnemonic), nginx (beacon read-only proxy)
 
 ## Global Constraints
 
-- Only `10.64.24.151` is accessed. Penpot containers, the `penpot_penpot` network, volumes, ports
-  9001/8025 and `/opt/penpot` are never touched.
+- Only the devnet host is accessed. Other services on that host (their containers, networks,
+  volumes, ports and files) are never touched.
 - Chain ID / network ID `19129`. Forks up to Fulu at epoch 0, BPO1 15/10 and BPO2 21/14 at epoch
   0, Gloas off. `SLOT_DURATION_MS=6000`, mainnet preset, 64 validators.
 - Withdrawal credentials: 0–59 `0x01`, 60–63 `0x02`, all to test account 0. `vc` holds 0–57 and
   60–63; `vc-offline` holds 58–59.
 - Images pinned `name:tag@sha256:…`. No `latest`.
-- Published only `10.64.24.151:8586` (geth HTTP+WS, `eth,net,web3`) and `10.64.24.151:8587`
+- Published only `HOST_IP:RPC_PORT` (geth HTTP+WS, `eth,net,web3`) and `HOST_IP:BEACON_PORT`
   (nginx → beacon). Engine API 8551 only on `engine`.
-- DOCKER-USER order: DROP src `10.64.24.1`, then ACCEPT `10.64.0.0/16` and `10.69.0.0/16`, then
-  DROP. Matched with `--ctorigdst 10.64.24.151 --ctorigdstport 8586|8587`.
+- DOCKER-USER order: DROP src `GATEWAY_IP`, then ACCEPT the `ALLOWED_SOURCES` ranges, then
+  DROP. Matched with `--ctorigdst HOST_IP --ctorigdstport 8586|8587`.
 - Limits: geth 2g/1.0, beacon 3g/1.0, vc 512m/0.5, vc-offline 512m/0.5, beacon-proxy 64m/0.25.
   `restart: unless-stopped`, json-file 10m×3.
 - Secrets in `/opt/cointmu-devnet-secrets` (0700 dir / 0600 files, root). Repo code at
@@ -39,7 +39,7 @@ v6.2.11, eth2-val-tools (keystores and mnemonic), nginx (beacon read-only proxy)
 ## Review Focus
 
 1. **`reset` deleting anything other than `cointmu-devnet_*` volumes.**
-   Test: `reset` lists the volumes it will remove, using the `com.docker.compose.project=cointmu-devnet` label filter, and Penpot volumes are still present afterwards (Task 6).
+   Test: `reset` lists the volumes it will remove, using the `com.docker.compose.project=cointmu-devnet` label filter, and the other services' volumes are still present afterwards (Task 6).
 2. **Rules missing after reboot or Docker restart, so 8586/8587 open to any routed source.**
    Test: restart docker, then `iptables -C` for every rule succeeds (Task 4).
 3. **Beacon proxy letting a state-changing POST through.**
@@ -74,9 +74,9 @@ v6.2.11, eth2-val-tools (keystores and mnemonic), nginx (beacon read-only proxy)
     `$SECRETS/keys/vc-offline/` (Lighthouse `validators/` + `secrets/` layout).
   - `gen-genesis.sh`: runs the generator into the named volume `genesis`, which holds
     `el/genesis.json` and `cl/{config.yaml,genesis.ssz,deposit_contract_block.txt}`.
-- `devnet.env` keys: `CHAIN_ID=19129`, `HOST_IP=10.64.24.151`, `RPC_PORT=8586`,
-  `BEACON_PORT=8587`, `RPC_CORS=http://localhost:5173`,
-  `RPC_VHOSTS=10.64.24.151,localhost`, `SECRETS_DIR=/opt/cointmu-devnet-secrets`.
+- `devnet.env` keys: `CHAIN_ID=19129`, `RPC_CORS=http://localhost:5173`,
+  `SECRETS_DIR=/opt/cointmu-devnet-secrets`. The host-specific keys (`HOST_IP`, `RPC_PORT`,
+  `BEACON_PORT`, `RPC_VHOSTS`) later moved to the untracked `config/host.env`.
 
 - [ ] Resolve digests for all images and write `versions.md`.
 - [ ] `values.env`: the constraints above, plus `EL_PREMINE_COUNT=1`,
@@ -118,11 +118,10 @@ v6.2.11, eth2-val-tools (keystores and mnemonic), nginx (beacon read-only proxy)
   before `-I`). It is IPv4 only.
 - [ ] Install the unit (`After=docker.service`, `PartOf=docker.service`,
   `WantedBy=multi-user.target`). Run `systemctl restart docker`?
-  **No.** Docker restarts would restart Penpot. Instead, test with `remove` + `systemctl start
+  **No.** A Docker restart would restart the other services on the host. Instead, test with `remove` + `systemctl start
   cointmu-devnet-fw` + `check`.
-- [ ] Deny-path test: a throwaway container on a temporary network curls `10.64.24.151:8586`.
-  Expected: it times out, and the DOCKER-USER DROP counter goes up. Allow-path test: the laptop
-  through ZeroTier (seen as 10.64.24.110) gets 200.
+- [ ] Deny-path test: a throwaway container on a temporary network curls `HOST_IP:RPC_PORT`.
+  Expected: it times out, and the DOCKER-USER DROP counter goes up. Allow-path test: a client in an allowed range gets 200.
 
 ### Task 5: Contracts and seed
 
@@ -175,7 +174,6 @@ and `devnet/scripts/seed.sh`.
 
 ### Task 8: Docs, PR, notes
 
-- [ ] `devnet/README.md`: what it is, URLs, ops, secrets layout, the gateway-forward check for
-  Rizki, the next steps. Add a one-line link in the root README.
+- [ ] `devnet/README.md`: what it is, URLs, ops, secrets layout, the gateway-forward check for the maintainers, the next steps. Add a one-line link in the root README.
 - [ ] Push `feat/pos-devnet` and open the PR (body via `--body-file`). Add the Obsidian decision
   note.
