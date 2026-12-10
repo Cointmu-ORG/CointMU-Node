@@ -3,7 +3,7 @@
 #  1. tulis <datadir>/geth/static-nodes.json (semua enode kecuali dirinya; dibaca geth saat start)
 #  2. bila geth sedang jalan (IPC hidup): admin.addPeer tiap enode, berlaku langsung
 #
-#   scripts/sync-peers.sh --datadir ~/cointmu-network/node-data --self 10.64.24.113:30303 \
+#   scripts/sync-peers.sh --datadir ~/cointmu-network/node-data --self 192.0.2.11:30303 \
 #     [--bootnodes FILE] [--geth PATH] [--dry-run]
 set -euo pipefail
 umask 077  # file di datadir hanya untuk user layanan
@@ -27,7 +27,7 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$datadir" ] || die "--datadir wajib"
 [[ $self =~ ^[0-9.]+:[0-9]+$ ]] || die "--self wajib, format IP:PORT"
-[ -f "$bootnodes" ] || die "tidak ada: $bootnodes"
+[ -f "$bootnodes" ] || die "tidak ada: $bootnodes (salin bootnodes.example.txt, isi enode node asli)"
 
 mapfile -t peers < <(grep -E "$ENODE_RE" "$bootnodes" | grep -v "@$self\$" || true)
 [ ${#peers[@]} -gt 0 ] || die "tidak ada enode peer di $bootnodes (selain $self)"
