@@ -108,3 +108,7 @@ Catatan vhosts: geth hanya memeriksa Host yang berupa **nama**. Host berupa IP s
 pm2 start ~/cointmu-network/ecosystem-node.config.js && pm2 save
 ```
 Jangan `kill -9` geth. Jangan menjalankan perintah pm2 saat `pm2-<user>.service` sedang berhenti.
+
+## Lisensi dan keamanan
+
+MIT, lihat [LICENSE](LICENSE). Laporkan kerentanan secara privat, lihat [SECURITY.md](SECURITY.md).
