@@ -16,6 +16,17 @@ log() { printf '[devnet] %s\n' "$*" >&2; }
 warn() { printf '[devnet] WARN: %s\n' "$*" >&2; }
 die() { printf '[devnet] ERROR: %s\n' "$*" >&2; exit 1; }
 
+HOST_ENV_FILE="$DEVNET_DIR/config/host.env"
+[[ -f "$HOST_ENV_FILE" ]] || die "$HOST_ENV_FILE missing: copy config/host.env.example and fill it in"
+# Exported, because compose.yaml reads these from the environment, not from --env-file.
+set -a
+# shellcheck source=../config/host.env.example
+source "$HOST_ENV_FILE"
+set +a
+for var in HOST_IP RPC_PORT BEACON_PORT RPC_VHOSTS; do
+  [[ -n "${!var:-}" ]] || die "$var is not set in $HOST_ENV_FILE"
+done
+
 require_root() {
   [[ $EUID -eq 0 ]] || die "run as root (secrets in $SECRETS_DIR are root-only)"
 }
