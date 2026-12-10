@@ -165,7 +165,7 @@ and `devnet/scripts/seed.sh`.
   then gen-genesis with a new timestamp, then `up`.
 - [ ] `offline <minutes>`: stop `vc-offline`, sleep, start it again.
 
-### Task 7: Bring-up and proof on .151
+### Task 7: Bring-up and proof on `<devnet host>`
 
 - [ ] rsync `devnet/` to `/opt/cointmu-devnet`, then `up.sh`, then wait 2 epochs, then
   `seed.sh`, then `offline 10`.
