@@ -105,9 +105,9 @@ check() {
 }
 
 rpc_chain_id() {
-  curl -s -m 8 "${tls[@]}" -H 'Content-Type: application/json' \
-    --data '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' "$RPC" \
-    | grep -q "\"result\":\"$DEVNET_CHAIN_ID_HEX\""
+  grep -q "\"result\":\"$DEVNET_CHAIN_ID_HEX\"" <<< "$(curl -s -m 8 "${tls[@]}" \
+    -H 'Content-Type: application/json' \
+    --data '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' "$RPC")"
 }
 
 if [[ -n "$PIN" ]]; then

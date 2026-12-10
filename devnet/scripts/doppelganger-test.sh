@@ -64,12 +64,12 @@ watch_nimbus() {
   since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   deadline=$((SECONDS + MAX_WAIT_EPOCHS * SLOTS_PER_EPOCH * SECONDS_PER_SLOT))
   while [[ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER")" == true ]]; do
-    line="$(nimbus_messages "$since" | grep -E -i -v "$ALLOWED_RE" | grep -E -i -m1 "$SLASHABLE_RE" || true)"
+    line="$(grep -E -i -m1 "$SLASHABLE_RE" < <(nimbus_messages "$since" | grep -E -i -v "$ALLOWED_RE") || true)"
     [[ -z "$line" ]] || stop_and_fail "nimbus signed a slashable duty: $line"
     ((SECONDS < deadline)) || stop_and_fail "nimbus still running after $MAX_WAIT_EPOCHS epochs"
     sleep "$POLL_SECONDS"
   done
-  docker logs --since "$since" "$CONTAINER" 2>&1 | grep -i -m3 doppelganger >&2 || true
+  grep -i -m3 doppelganger < <(docker logs --since "$since" "$CONTAINER" 2>&1) >&2 || true
 }
 
 # The nimbus DB may hold no attestation or block beyond the imported Lighthouse history.

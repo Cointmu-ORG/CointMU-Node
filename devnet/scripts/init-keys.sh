@@ -61,8 +61,9 @@ if [[ -d "$KEYS_NIMBUS_DIR/validators" ]]; then
   for dir in "$KEYS_NIMBUS_DIR"/validators/0x*; do
     [[ -d "$dir" ]] || continue
     pk="$(basename "$dir")"
-    ! grep -B1 -x -- "  voting_public_key: $pk" "$KEYS_VC_DIR/validators/validator_definitions.yml" \
-      | grep -qx -- "- enabled: true" || die "$pk is enabled in both the vc and nimbus"
+    # Not a pipe: under pipefail, grep -q closing early can SIGPIPE the first grep and hide a match.
+    ! grep -qx -- "- enabled: true" < <(grep -B1 -x -- "  voting_public_key: $pk" \
+      "$KEYS_VC_DIR/validators/validator_definitions.yml") || die "$pk is enabled in both the vc and nimbus"
   done
 fi
 
