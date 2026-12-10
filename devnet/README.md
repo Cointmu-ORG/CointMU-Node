@@ -14,6 +14,8 @@ networks, volumes and resource limits. `HOST_IP`, `RPC_PORT` and `BEACON_PORT` b
 | Deposit contract | `0x00000000219ab540356cBB839Cbe05303d7705Fa` (in genesis) |
 | Execution RPC (HTTP + WS) | `http://HOST_IP:RPC_PORT`, `ws://HOST_IP:RPC_PORT`. Namespaces `eth,net,web3` only |
 | Beacon REST API (read-only) | `http://HOST_IP:BEACON_PORT` |
+| Same over TLS (self-signed, SPKI pin) | RPC `https://HOST_IP:TLS_RPC_PORT` (HTTP POST only), beacon `https://HOST_IP:TLS_BEACON_PORT` |
+| Consensus clients | Lighthouse (beacon + 2 VCs) and Nimbus (beacon + in-process validators 56–57), each with its own geth |
 
 Versions and digests: [versions.md](versions.md). Design and plan:
 `docs/superpowers/specs/2026-12-04-pos-devnet-design.md` and `docs/superpowers/plans/2026-12-04-pos-devnet.md`.
@@ -21,14 +23,18 @@ Versions and digests: [versions.md](versions.md). Design and plan:
 ## Layout
 
 ```
-compose.yaml          geth, beacon, vc, vc-offline, beacon-proxy (+ one-shot genesis, geth-init)
+compose.yaml          geth, beacon, vc, vc-offline, beacon-proxy, geth-nimbus, nimbus
+                      (+ one-shot genesis, geth-init, geth-nimbus-init, nimbus-prep)
 config/devnet.env     non-secret settings and pinned images
 config/host.env.example  template for config/host.env (untracked): host address, ports, firewall ranges
 config/values.env     genesis-generator overrides (chain ID, forks, slot time, validators)
 config/mnemonics.yaml validator ranges and withdrawal credential types
-nginx/                read-only beacon proxy (full allowlist in the config header)
+config/geth-nimbus.toml static peer of the second geth (the first geth)
+nginx/                read-only beacon proxy (full allowlist in the config header) + TLS fronts
+nimbus/               nimbus-prep (direct peer, trusted root) and start scripts
 host/                 DOCKER-USER firewall script + systemd unit
-scripts/              up, down, status, logs, reset, seed, offline (+ helpers)
+scripts/              up, down, status, logs, reset, seed, offline, move, interop checks (+ helpers)
+chain-config/         the chain config the CointMU App pins (export-chain-config.sh)
 contracts/            DevToken (ERC-20 CMUT) and DevNft (ERC-721 CMUNFT), with Foundry tests
 ```
 
@@ -71,7 +77,11 @@ rsync -a --delete --exclude contracts/out --exclude contracts/cache --exclude co
 | `scripts/logs.sh [service…]` | Follows logs (`docker logs` json-file, 10 MB × 3 per container). |
 | `scripts/reset.sh [--yes]` | Wipes the chain: removes only the volumes declared in `compose.yaml` and the slashing-protection DBs. Then regenerates genesis with a new timestamp and starts again. Secrets are kept, so the addresses stay the same. |
 | `scripts/seed.sh` | Test data: funds 8 test accounts with 100 ETH, sends 20 transfers, deploys CMUT and CMUNFT, mints and moves some. Addresses go to `/var/lib/cointmu-devnet/seed.json`. |
-| `scripts/check-proxy.sh [url]` | Run it from a LAN client. Without a url it uses `HOST_IP:BEACON_PORT` from `config/host.env`. Checks that read-only beacon queries get through, and that writes, block production and keymanager paths get 405. Exits 1 on any mismatch. |
+| `scripts/check-proxy.sh [beacon url] [spki pin] [rpc url]` | Run it from a LAN client. Without a beacon url it uses `HOST_IP:BEACON_PORT` from `config/host.env`. Checks that read-only beacon queries get through, and that writes, block production and keymanager paths get 405. With an `https://` URL and a pin (first line of `tls/pins.txt`), it also checks the pin, that TLS 1.1 is refused, and the RPC front. Exits 1 on any mismatch. |
+| `scripts/move-validators.sh <index>…` | Moves validators from the Lighthouse vc to Nimbus. Stops the vc first, disables the keys there, exports their EIP-3076 history, and starts the vc again. Then it waits until the keys show **no liveness for the 2 epochs after the stop**, and only then imports keys and history into Nimbus and starts it. Rollback is by hand (script header). |
+| `scripts/check-interop.sh [index…]` | Lighthouse vs Nimbus: Nimbus running and not exited 129, heads ≤ 1 slot apart, same finalized checkpoint, finality lag ≤ 3 epochs, the given validators (default 56 57) live, geth-nimbus ≤ 2 blocks behind geth, free disk (warns < 5 GB). |
+| `scripts/export-chain-config.sh <dir>` | Writes config.yaml, genesis.ssz, genesis.json and empty boot files from the live genesis, and prints their sha256 and the app's chainParams. |
+| `scripts/doppelganger-test.sh` | **Do not run on this devnet** (maintainer decision, 2026-12-09). Starts keys on Nimbus that the vc still runs. In run 3, Nimbus did not detect the duplicate and proposed a block (see "Known behaviour"). |
 | `scripts/offline.sh <minutes>` | Stops `vc-offline` (validators 58–59) for that long, so they miss attestations and proposals, then starts it again. To run it detached: `systemd-run --unit cointmu-devnet-offline --collect /opt/cointmu-devnet/scripts/offline.sh 10`. |
 
 Containers use `restart: unless-stopped`, so the devnet comes back after a reboot.
@@ -85,7 +95,11 @@ Containers use `restart: unless-stopped`, so the devnet comes back after a reboo
 | `mnemonic.txt` | Dev-only mnemonic for validators 0–63. Its account 0 is the premine faucet. Never related to chain 1912. |
 | `test-mnemonic.txt` | Test wallet accounts 0–7, used by `seed.sh`. Account 0 is also the fee recipient and withdrawal address. |
 | `jwt.hex` | Engine API secret (geth ↔ beacon) |
-| `keys/vc/`, `keys/vc-offline/` | Lighthouse keystores and passwords (62 + 2, disjoint) |
+| `keys/vc/`, `keys/vc-offline/` | Lighthouse keystores and passwords (62 + 2, disjoint). Moved keys stay here, with `enabled: false`. |
+| `keys/nimbus/` | Nimbus keystores, passwords and slashing DB (owned by `NIMBUS_UID`). `init-keys.sh` refuses a key enabled in both the vc and here. |
+| `jwt-nimbus.hex`, `keymanager-token` | Engine API secret (geth-nimbus ↔ nimbus) and the Nimbus keymanager token |
+| `tls/` | `key.pem`, `spare-key.pem`, `cert.pem` and `pins.txt` (SPKI pins of both keys) for the TLS fronts |
+| `moves/<time>/` | Per move: the vc definitions before the move and the exported interchange |
 | `genesis-gen.log` | Generator output. It contains the mnemonic, because the generator runs with `set -x`. |
 
 To import a test account into a wallet, read it on the host:
@@ -94,13 +108,16 @@ To import a test account into a wallet, read it on the host:
 
 ## Network exposure
 
-- Only `HOST_IP:RPC_PORT` (geth) and `HOST_IP:BEACON_PORT` (beacon proxy) are published, IPv4 only.
-  The Engine API (8551), the beacon's own 5052, P2P ports and the validator client API are not
-  published. The validator clients run without `--http`.
-- geth runs with `--nodiscover --maxpeers 0` and no bootnodes. The beacon node has no boot ENR and
-  sits only on the `engine` network, which is `internal` (no route out).
+- Only `HOST_IP:RPC_PORT` (geth), `HOST_IP:BEACON_PORT` (beacon proxy) and the TLS fronts
+  `TLS_RPC_PORT`/`TLS_BEACON_PORT` (beacon proxy) are published, IPv4 only. The Engine API
+  (8551), the beacons' own 5052, the Nimbus keymanager (5053), P2P ports and the validator client
+  API are not published. The Lighthouse validator clients run without `--http`.
+- Both geths run with `--nodiscover` and no bootnodes, with `--netrestrict` to the `engine`
+  network; geth-nimbus peers only with geth (static peer). Nimbus peers only with the Lighthouse
+  beacon (`--direct-peer`, discv5 off). Neither beacon has a boot ENR, and all four sit only on
+  the `engine` network, which is `internal` (no route out).
 - Docker-published ports **skip ufw**, so the LAN limit lives in `DOCKER-USER` (`host/devnet-fw.sh`).
-  New connections to `RPC_PORT`/`BEACON_PORT` jump to chain `CMU-DEVNET`, which:
+  New connections to those four ports jump to chain `CMU-DEVNET`, which:
   1. drops source `GATEWAY_IP` (see below),
   2. allows the ranges in `ALLOWED_SOURCES`,
   3. drops everything else.
@@ -117,13 +134,18 @@ keeps the original public source IP is not, so make sure the gateway has no port
 
 | Service | Memory | CPU |
 |---|---|---|
-| geth | 2 GB | 1.0 |
-| beacon | 3 GB | 1.0 |
+| geth | 1 GB | 1.0 |
+| beacon | 2 GB | 1.0 |
 | vc | 512 MB | 0.5 |
-| vc-offline | 512 MB | 0.5 |
+| vc-offline | 256 MB | 0.5 |
 | beacon-proxy | 64 MB | 0.25 |
+| geth-nimbus | 768 MB | 0.5 |
+| nimbus | 1536 MB | 1.0 |
 
-The total cap is ≈ 6.1 GB and 3.25 CPU. Leave headroom for anything else that runs on the host.
+The total cap is ≈ 6.06 GiB and 4.75 CPU. Leave headroom for anything else that runs on the host.
+
+The Lighthouse VCs write no file logs (`--logfile-max-number=0`) and the beacon's file logs are
+bounded, so the beacon volume grows only with the chain (≈ 26 MiB/day measured on 2026-12-09).
 
 ## Known behaviour
 
@@ -136,11 +158,18 @@ The total cap is ≈ 6.1 GB and 3.25 CPU. Leave headroom for anything else that 
   tip (`--miner.gasprice`, 1 mwei), so such transactions stay pending. Pass
   `--priority-gas-price 10000000` or more. Wallets that use `eth_gasPrice` or
   `eth_maxPriorityFeePerGas` are not affected.
+- **Nimbus doppelganger detection is best-effort here.** Nimbus 26.11.2 sends sync committee
+  messages and contributions during detection (not slashable). In run 3 of the test (2026-12-09)
+  it did not see the duplicate Lighthouse VC, and after its detection window it proposed the block
+  for slot 71183 as validator 56. The Lighthouse beacon refused the vc's second block
+  (`Slashable`), so nothing was slashed, but that was luck. Likely cause (unverified): with only
+  two consensus nodes, the duplicate's attestations never reached Nimbus's subnets. Never run a
+  key in two places; `move-validators.sh` stops the vc and checks liveness first.
+- **Graft warnings.** Nimbus logs "direct peer attempted to graft us"; this is harmless.
 
 ## Not here yet (next steps)
 
 - A staking pool / liquid-staking contract, and a deposit-flow UI against the genesis deposit
   contract.
 - An explorer indexer and a faucet UI.
-- Network entries for chain 19129 in CointMU-App, MobileApp and the extension.
-- A second consensus client or node, to test peer and sync UI.
+- Network entries for chain 19129 in MobileApp and the extension.

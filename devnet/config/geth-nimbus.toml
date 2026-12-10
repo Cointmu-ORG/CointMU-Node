@@ -1,0 +1,5 @@
+# geth-nimbus dials the devnet geth (fixed engine address). The key is geth's node key from its
+# datadir: it changes only when reset.sh wipes geth-data; then update it here
+# (docker exec cointmu-devnet-geth-1 geth attach --exec admin.nodeInfo.enode /data/geth.ipc).
+[Node.P2P]
+StaticNodes = ["enode://61fea538ede9e51c53ada2dac9909203ca7ef34b0129f21c2f30de58394093a67c79b02893f3627ff7af22273452211cca1dbc880a08415fbdf3f1ab905aa1e1@172.30.19.250:30303"]

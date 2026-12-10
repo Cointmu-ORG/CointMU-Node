@@ -10,6 +10,8 @@ source "$ENV_FILE"
 KEYS_VC_DIR="$SECRETS_DIR/keys/vc"
 # shellcheck disable=SC2034
 KEYS_OFFLINE_DIR="$SECRETS_DIR/keys/vc-offline"
+# shellcheck disable=SC2034
+KEYS_NIMBUS_DIR="$SECRETS_DIR/keys/nimbus"
 GENESIS_VOLUME="${COMPOSE_PROJECT_NAME}_genesis"
 
 log() { printf '[devnet] %s\n' "$*" >&2; }
@@ -71,4 +73,29 @@ genesis_exists() {
   docker volume inspect "$GENESIS_VOLUME" > /dev/null 2>&1 || return 1
   docker run --rm -v "$GENESIS_VOLUME:/g:ro" --entrypoint sh "$NGINX_IMAGE" \
     -c 'test -f /g/metadata/genesis.ssz' 2>/dev/null
+}
+
+# pubkey_of <validator index> -> 0x pubkey, from the beacon API.
+pubkey_of() {
+  curl -sf -m 5 "$(beacon_url)/eth/v1/beacon/states/head/validators/$1" | json_get data.validator.pubkey
+}
+
+# install_nimbus_keys <pubkey>... : copies Lighthouse vc keystores and passwords into nimbus's layout
+# (validators/<pk>/keystore.json, secrets/<pk>), owned by NIMBUS_UID, 0700/0600.
+install_nimbus_keys() {
+  local pk
+  for pk in "$@"; do
+    install -d -m 700 -o "$NIMBUS_UID" -g "$NIMBUS_UID" "$KEYS_NIMBUS_DIR/validators/$pk"
+    install -m 600 -o "$NIMBUS_UID" -g "$NIMBUS_UID" \
+      "$KEYS_VC_DIR/validators/$pk/voting-keystore.json" "$KEYS_NIMBUS_DIR/validators/$pk/keystore.json"
+    install -m 600 -o "$NIMBUS_UID" -g "$NIMBUS_UID" "$KEYS_VC_DIR/secrets/$pk" "$KEYS_NIMBUS_DIR/secrets/$pk"
+  done
+}
+
+# nimbus_slashingdb <import|export> <host dir> <file name> : nimbus's EIP-3076 tool, nimbus stopped.
+nimbus_slashingdb() {
+  chown "$NIMBUS_UID:$NIMBUS_UID" "$2"
+  docker run --rm --network none --user "$NIMBUS_UID:$NIMBUS_UID" \
+    -v "${COMPOSE_PROJECT_NAME}_nimbus-data:/data" -v "$KEYS_NIMBUS_DIR:/keys" -v "$2:/w" \
+    "$NIMBUS_IMAGE" slashingdb "$1" "/w/$3" --data-dir=/data/beacon --validators-dir=/keys/validators
 }

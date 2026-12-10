@@ -15,7 +15,7 @@ show_containers() {
   section containers
   dc ps -a --format 'table {{.Service}}\t{{.State}}\t{{.Status}}'
   local svc
-  for svc in geth beacon vc vc-offline beacon-proxy; do
+  for svc in geth beacon vc vc-offline beacon-proxy geth-nimbus nimbus; do
     [[ "$(dc ps -q --status running "$svc")" ]] || warn "$svc is not running"
   done
 }

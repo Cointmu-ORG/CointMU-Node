@@ -18,7 +18,8 @@ x-vc: &vc
       condition: service_started
   mem_limit: 512m
   cpus: 0.5
-  # No --http: the validator/keymanager API stays off.
+  # No --http: the validator/keymanager API stays off. No log files: the datadir is the container
+  # layer, and stdout already goes to the rotated json-file log.
   command:
     - sh
     - -c
@@ -27,6 +28,7 @@ x-vc: &vc
       --validators-dir=/keys/validators --secrets-dir=/keys/secrets
       --beacon-nodes=http://beacon:5052 --init-slashing-protection
       --suggested-fee-recipient="$$(cat /genesis/metadata/withdrawal_address.txt)"
+      --logfile-max-number=0
 
 services:
   # One-shot: renders EL + CL genesis into the genesis volume. Run by scripts/gen-genesis.sh.
@@ -70,9 +72,11 @@ services:
       - --networkid=${CHAIN_ID}
       - --state.scheme=path
       - --syncmode=full
-      # Isolated: no discovery, no peers, no bootnodes.
+      # No discovery and no bootnodes. Only geth-nimbus dials in (static node), and only from the
+      # internal engine subnet.
       - --nodiscover
-      - --maxpeers=0
+      - --maxpeers=2
+      - --netrestrict=172.30.19.0/24
       - --http
       - --http.addr=0.0.0.0
       - --http.port=8586
@@ -93,10 +97,14 @@ services:
     volumes:
       - geth-data:/data
       - ${SECRETS_DIR}/jwt.hex:/secrets/jwt.hex:ro
-    networks: [engine, edge]
+    networks:
+      engine:
+        # Fixed: geth-nimbus's static node entry names this address.
+        ipv4_address: 172.30.19.250
+      edge: {}
     ports:
       - ${HOST_IP}:${RPC_PORT}:8586
-    mem_limit: 2g
+    mem_limit: 1g
     cpus: 1.0
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- --header 'Content-Type: application/json' --post-data '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"net_version\",\"params\":[]}' http://localhost:8586 | grep -q result"]
@@ -120,20 +128,30 @@ services:
       - --execution-jwt=/secrets/jwt.hex
       # Fulu with a single node: custody every data column.
       - --supernode
-      # Isolated: no boot nodes (none in testnet-dir), no peers, no UPnP, fixed ENR.
-      - --target-peers=0
+      # No boot nodes (none in testnet-dir), no UPnP, fixed ENR. The engine network has no route
+      # out, so the only possible peer is the nimbus service, which dials in.
+      - --target-peers=4
       - --disable-upnp
       - --disable-enr-auto-update
       - --disable-packet-filter
       - --http
       - --http-address=0.0.0.0
       - --http-port=5052
+      # The file log defaults to debug level, 11 x 200 MB per stream (2.6 GB, rotated every ~3 h
+      # here). stdout keeps info level in the json-file log; the file keeps a short info history.
+      - --logfile-debug-level=info
+      - --logfile-max-number=2
+      - --logfile-max-size=50
+      - --logfile-compress
     volumes:
       - genesis:/genesis:ro
       - beacon-data:/data
       - ${SECRETS_DIR}/jwt.hex:/secrets/jwt.hex:ro
-    networks: [engine]
-    mem_limit: 3g
+    networks:
+      engine:
+        # Fixed: nimbus dials this address as its direct peer.
+        ipv4_address: 172.30.19.251
+    mem_limit: 2g
     cpus: 1.0
 
   # Keys 0-57 and 60-63.
@@ -146,9 +164,98 @@ services:
   # Keys 58-59 (0x01). scripts/offline.sh stops this to produce missed attestations.
   vc-offline:
     <<: *vc
+    # Two keys use ~22 MiB anonymous memory.
+    mem_limit: 256m
     volumes:
       - genesis:/genesis:ro
       - ${SECRETS_DIR}/keys/vc-offline:/keys
+
+  # Second execution client, for nimbus. Same pinned geth; engine network only, nothing published.
+  geth-nimbus-init:
+    image: ${GETH_IMAGE}
+    restart: "no"
+    network_mode: none
+    entrypoint: ["sh", "-c"]
+    command:
+      - >-
+        if [ -d /data/geth/chaindata ]; then echo 'datadir already initialised, skipping';
+        else exec geth init --datadir /data --state.scheme path /genesis/metadata/genesis.json; fi
+    volumes:
+      - genesis:/genesis:ro
+      - geth-nimbus-data:/data
+
+  geth-nimbus:
+    image: ${GETH_IMAGE}
+    restart: unless-stopped
+    logging: *logging
+    depends_on:
+      geth-nimbus-init:
+        condition: service_completed_successfully
+    command:
+      - --datadir=/data
+      - --networkid=${CHAIN_ID}
+      - --state.scheme=path
+      - --syncmode=full
+      # Dials geth (static node in the config file); no discovery, engine subnet only.
+      - --config=/config/geth-nimbus.toml
+      - --nodiscover
+      - --maxpeers=2
+      - --netrestrict=172.30.19.0/24
+      - --authrpc.addr=0.0.0.0
+      - --authrpc.port=8551
+      - --authrpc.vhosts=geth-nimbus
+      - --authrpc.jwtsecret=/secrets/jwt.hex
+    volumes:
+      - geth-nimbus-data:/data
+      - ./config/geth-nimbus.toml:/config/geth-nimbus.toml:ro
+      - ${SECRETS_DIR}/jwt-nimbus.hex:/secrets/jwt.hex:ro
+    networks:
+      engine:
+        ipv4_address: 172.30.19.252
+    mem_limit: 768m
+    cpus: 0.5
+
+  # One-shot before nimbus: data dir ownership, Lighthouse peer address, trusted finalized root.
+  nimbus-prep:
+    image: ${NGINX_IMAGE}
+    restart: "no"
+    entrypoint: ["sh", "/scripts/prep.sh"]
+    environment:
+      NIMBUS_UID: ${NIMBUS_UID}
+      LIGHTHOUSE_IP: 172.30.19.251
+    depends_on:
+      beacon:
+        condition: service_started
+    volumes:
+      - ./nimbus:/scripts:ro
+      - nimbus-data:/data
+    networks: [engine]
+
+  # Nimbus beacon node with in-process validators (O5), peered with the Lighthouse beacon.
+  # restart "no": after a doppelganger exit (129) nothing may start it again on its own.
+  nimbus:
+    image: ${NIMBUS_IMAGE}
+    restart: "no"
+    logging: *logging
+    user: "${NIMBUS_UID}:${NIMBUS_UID}"
+    entrypoint: ["sh", "/scripts/start.sh"]
+    depends_on:
+      nimbus-prep:
+        condition: service_completed_successfully
+      geth-nimbus:
+        condition: service_started
+    volumes:
+      - ./nimbus:/scripts:ro
+      - genesis:/genesis:ro
+      - nimbus-data:/data
+      - ${SECRETS_DIR}/keys/nimbus:/keys
+      - ${SECRETS_DIR}/jwt-nimbus.hex:/secrets/jwt.hex:ro
+      - ${SECRETS_DIR}/keymanager-token:/secrets/keymanager-token:ro
+    networks:
+      engine:
+        ipv4_address: 172.30.19.253
+    mem_limit: 1536m
+    cpus: 1.0
 
   # Read-only LAN front for the beacon REST API.
   beacon-proxy:
@@ -161,14 +268,18 @@ services:
     volumes:
       # Directory mount: a file mount would keep the old inode after rsync replaces the file.
       - ./nginx:/etc/nginx/conf.d:ro
+      - ${SECRETS_DIR}/tls:/tls:ro
     networks: [engine, edge]
     ports:
       - ${HOST_IP}:${BEACON_PORT}:8080
+      - ${HOST_IP}:${TLS_BEACON_PORT}:8443
+      - ${HOST_IP}:${TLS_RPC_PORT}:8444
     mem_limit: 64m
     cpus: 0.25
 
 networks:
-  # geth<->beacon (Engine API) and vc<->beacon. No route out of the host.
+  # geth<->beacon (Engine API) and vc<->beacon. No route out of the host. Fixed addresses sit at
+  # .250-.253, far above the ones Docker hands out from .2 upwards.
   engine:
     internal: true
     ipam:
@@ -184,3 +295,5 @@ volumes:
   genesis:
   geth-data:
   beacon-data:
+  geth-nimbus-data:
+  nimbus-data:

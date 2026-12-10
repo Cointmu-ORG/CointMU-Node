@@ -2,7 +2,7 @@
 # LAN-only access to the devnet's published ports. Docker-published ports skip ufw, so the limit
 # lives in DOCKER-USER, which Docker consults before its own forwarding rules.
 #
-#   DOCKER-USER: new traffic to HOST_IP:RPC_PORT / HOST_IP:BEACON_PORT -> CMU-DEVNET
+#   DOCKER-USER: new traffic to HOST_IP on the published ports (PORTS) -> CMU-DEVNET
 #   CMU-DEVNET:  DROP from GATEWAY_IP (a forwarded+masqueraded connection would look like LAN)
 #                RETURN (allow) from the ALLOWED_SOURCES ranges
 #                DROP everything else
@@ -13,6 +13,7 @@ set -euo pipefail
 source "$(dirname "$0")/../scripts/lib.sh"
 
 readonly CHAIN=CMU-DEVNET
+readonly PORTS=("$RPC_PORT" "$BEACON_PORT" "$TLS_RPC_PORT" "$TLS_BEACON_PORT")
 readonly IPV4_RE='^([0-9]{1,3}\.){3}[0-9]{1,3}$'
 readonly IPV4_CIDR_RE='^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$'
 read -ra ALLOWED_RANGES <<< "${ALLOWED_SOURCES:-}"
@@ -43,7 +44,7 @@ apply() {
   done
   iptables -A "$CHAIN" -j DROP
   local port
-  for port in "$RPC_PORT" "$BEACON_PORT"; do
+  for port in "${PORTS[@]}"; do
     # shellcheck disable=SC2046 # word splitting of the rule is intended
     iptables -C $(jump_rule "$port") 2>/dev/null || iptables -I $(jump_rule "$port")
   done
@@ -52,7 +53,7 @@ apply() {
 
 remove() {
   local port
-  for port in "$RPC_PORT" "$BEACON_PORT"; do
+  for port in "${PORTS[@]}"; do
     # shellcheck disable=SC2046
     while iptables -C $(jump_rule "$port") 2>/dev/null; do iptables -D $(jump_rule "$port"); done
   done
@@ -64,7 +65,7 @@ remove() {
 check() {
   validate_config
   local port ok=0
-  for port in "$RPC_PORT" "$BEACON_PORT"; do
+  for port in "${PORTS[@]}"; do
     # shellcheck disable=SC2046
     iptables -C $(jump_rule "$port") 2>/dev/null || { warn "jump for port $port missing"; ok=1; }
   done
