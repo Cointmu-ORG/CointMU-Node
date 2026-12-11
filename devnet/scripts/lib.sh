@@ -25,7 +25,7 @@ set -a
 # shellcheck source=../config/host.env.example
 source "$HOST_ENV_FILE"
 set +a
-for var in HOST_IP RPC_PORT BEACON_PORT RPC_VHOSTS; do
+for var in HOST_IP RPC_PORT BEACON_PORT RPC_VHOSTS P2P_ALLOWED_SOURCES; do
   [[ -n "${!var:-}" ]] || die "$var is not set in $HOST_ENV_FILE"
 done
 

@@ -72,11 +72,13 @@ services:
       - --networkid=${CHAIN_ID}
       - --state.scheme=path
       - --syncmode=full
-      # No discovery and no bootnodes. Only geth-nimbus dials in (static node), and only from the
-      # internal engine subnet.
-      - --nodiscover
-      - --maxpeers=2
-      - --netrestrict=172.30.19.0/24
+      # Discovery on, no bootnodes: outside full nodes use this geth as their bootnode. Peers are
+      # limited to the engine subnet (geth-nimbus, static node) and P2P_ALLOWED_SOURCES, which the
+      # firewall (host/devnet-fw.sh) also enforces. The enode advertises HOST_IP.
+      - --port=${GETH_P2P_PORT}
+      - --maxpeers=${GETH_MAX_PEERS}
+      - --netrestrict=172.30.19.0/24,${P2P_ALLOWED_SOURCES}
+      - --nat=extip:${HOST_IP}
       - --http
       - --http.addr=0.0.0.0
       - --http.port=8586
@@ -104,6 +106,8 @@ services:
       edge: {}
     ports:
       - ${HOST_IP}:${RPC_PORT}:8586
+      - ${HOST_IP}:${GETH_P2P_PORT}:${GETH_P2P_PORT}/tcp
+      - ${HOST_IP}:${GETH_P2P_PORT}:${GETH_P2P_PORT}/udp
     mem_limit: 1g
     cpus: 1.0
     healthcheck:
@@ -231,7 +235,8 @@ services:
       - nimbus-data:/data
     networks: [engine]
 
-  # Nimbus beacon node with in-process validators (O5), peered with the Lighthouse beacon.
+  # Nimbus beacon node with in-process validators (O5), peered with the Lighthouse beacon and, over
+  # its published P2P port, with outside full nodes (discv5 on, no bootstrap nodes).
   # restart "no": after a doppelganger exit (129) nothing may start it again on its own.
   nimbus:
     image: ${NIMBUS_IMAGE}
@@ -251,9 +256,19 @@ services:
       - ${SECRETS_DIR}/keys/nimbus:/keys
       - ${SECRETS_DIR}/jwt-nimbus.hex:/secrets/jwt.hex:ro
       - ${SECRETS_DIR}/keymanager-token:/secrets/keymanager-token:ro
+    # Read by start.sh: the ENR advertises HOST_IP and the published P2P port.
+    environment:
+      HOST_IP: ${HOST_IP}
+      NIMBUS_P2P_PORT: ${NIMBUS_P2P_PORT}
+      NIMBUS_MAX_PEERS: ${NIMBUS_MAX_PEERS}
     networks:
       engine:
         ipv4_address: 172.30.19.253
+      # Carries the published P2P port (engine is internal and cannot publish).
+      edge: {}
+    ports:
+      - ${HOST_IP}:${NIMBUS_P2P_PORT}:${NIMBUS_P2P_PORT}/tcp
+      - ${HOST_IP}:${NIMBUS_P2P_PORT}:${NIMBUS_P2P_PORT}/udp
     mem_limit: 1536m
     cpus: 1.0
 
@@ -285,7 +300,7 @@ networks:
     ipam:
       config:
         - subnet: 172.30.19.0/24
-  # Carries only the two published ports.
+  # Carries only the published ports: geth RPC and P2P, Nimbus P2P, the beacon proxy.
   edge:
     ipam:
       config:
