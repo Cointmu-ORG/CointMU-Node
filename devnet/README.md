@@ -54,7 +54,8 @@ chmod 600 /opt/cointmu-devnet/config/host.env
 | `RPC_PORT`, `BEACON_PORT` | Published ports for geth RPC and the beacon proxy |
 | `RPC_VHOSTS` | geth `--http.vhosts`: the host address and `localhost` |
 | `GATEWAY_IP` | LAN gateway, dropped by the firewall (see [Network exposure](#network-exposure)) |
-| `ALLOWED_SOURCES` | IPv4 ranges (space separated) allowed to reach the published ports |
+| `ALLOWED_SOURCES` | IPv4 ranges (space separated) allowed to reach the published API ports |
+| `P2P_ALLOWED_SOURCES` | IPv4 ranges (comma separated, no spaces) allowed to reach the geth and Nimbus P2P ports; also geth's `--netrestrict` |
 
 Every script stops with an error when the file or one of these values is missing.
 
@@ -81,6 +82,7 @@ rsync -a --delete --exclude contracts/out --exclude contracts/cache --exclude co
 | `scripts/move-validators.sh <index>…` | Moves validators from the Lighthouse vc to Nimbus. Stops the vc first, disables the keys there, exports their EIP-3076 history, and starts the vc again. Then it waits until the keys show **no liveness for the 2 epochs after the stop**, and only then imports keys and history into Nimbus and starts it. Rollback is by hand (script header). |
 | `scripts/check-interop.sh [index…]` | Lighthouse vs Nimbus: Nimbus running and not exited 129, heads ≤ 1 slot apart, same finalized checkpoint, finality lag ≤ 3 epochs, the given validators (default 56 57) live, geth-nimbus ≤ 2 blocks behind geth, free disk (warns < 5 GB). |
 | `scripts/export-chain-config.sh <dir>` | Writes config.yaml, genesis.ssz, genesis.json and empty boot files from the live genesis, and prints their sha256 and the app's chainParams. |
+| `scripts/p2p-ids.sh` | Prints `BOOTNODE_ENODE` (geth's enode) and `BOOTNODE_ENR` (Nimbus's ENR), both advertising `HOST_IP`, for the CointMU App's full mode. They name the host address: copy them only into the private devnet docs, the app's QA env file and its repository variables, never into a tracked file. |
 | `scripts/doppelganger-test.sh` | **Do not run on this devnet** (maintainer decision, 2026-12-09). Starts keys on Nimbus that the vc still runs. In run 3, Nimbus did not detect the duplicate and proposed a block (see "Known behaviour"). |
 | `scripts/offline.sh <minutes>` | Stops `vc-offline` (validators 58–59) for that long, so they miss attestations and proposals, then starts it again. To run it detached: `systemd-run --unit cointmu-devnet-offline --collect /opt/cointmu-devnet/scripts/offline.sh 10`. |
 
@@ -108,18 +110,24 @@ To import a test account into a wallet, read it on the host:
 
 ## Network exposure
 
-- Only `HOST_IP:RPC_PORT` (geth), `HOST_IP:BEACON_PORT` (beacon proxy) and the TLS fronts
-  `TLS_RPC_PORT`/`TLS_BEACON_PORT` (beacon proxy) are published, IPv4 only. The Engine API
-  (8551), the beacons' own 5052, the Nimbus keymanager (5053), P2P ports and the validator client
-  API are not published. The Lighthouse validator clients run without `--http`.
-- Both geths run with `--nodiscover` and no bootnodes, with `--netrestrict` to the `engine`
-  network; geth-nimbus peers only with geth (static peer). Nimbus peers only with the Lighthouse
-  beacon (`--direct-peer`, discv5 off). Neither beacon has a boot ENR, and all four sit only on
-  the `engine` network, which is `internal` (no route out).
+- Published, IPv4 only: `HOST_IP:RPC_PORT` (geth), `HOST_IP:BEACON_PORT` (beacon proxy), the TLS
+  fronts `TLS_RPC_PORT`/`TLS_BEACON_PORT` (beacon proxy), and the P2P ports `GETH_P2P_PORT` (geth)
+  and `NIMBUS_P2P_PORT` (Nimbus), TCP and UDP, for outside full nodes (the CointMU App's full mode).
+  The Engine API (8551), the beacons' own 5052, the Nimbus keymanager (5053), the Lighthouse P2P
+  port and the validator client API are not published. The Lighthouse validator clients run
+  without `--http`.
+- geth runs with discovery on and no bootnodes, so outside full nodes can use it as their bootnode.
+  Its enode advertises `HOST_IP` (`--nat=extip`), and `--netrestrict` limits its peers to the
+  `engine` network and `P2P_ALLOWED_SOURCES`. geth-nimbus keeps `--nodiscover` and peers only with
+  geth (static peer). Nimbus peers with the Lighthouse beacon (`--direct-peer`) and, with discv5
+  on and its ENR advertising `HOST_IP`, with outside full nodes. Neither beacon has a boot ENR.
+  The Lighthouse beacon and geth-nimbus sit only on the `engine` network, which is `internal` (no
+  route out); geth and Nimbus also sit on `edge`, which carries the published ports.
 - Docker-published ports **skip ufw**, so the LAN limit lives in `DOCKER-USER` (`host/devnet-fw.sh`).
-  New connections to those four ports jump to chain `CMU-DEVNET`, which:
+  New TCP connections to the four API ports jump to chain `CMU-DEVNET`, and new TCP and UDP
+  traffic to the two P2P ports jumps to chain `CMU-DEVNET-P2P`. Each chain:
   1. drops source `GATEWAY_IP` (see below),
-  2. allows the ranges in `ALLOWED_SOURCES`,
+  2. allows its ranges (`ALLOWED_SOURCES`, or `P2P_ALLOWED_SOURCES` for P2P),
   3. drops everything else.
 
   `cointmu-devnet-fw.service` re-applies the rules at boot and whenever Docker restarts.
@@ -128,7 +136,7 @@ To import a test account into a wallet, read it on the host:
 
 A port forward on the gateway that masquerades as the gateway is dropped by rule 1. A forward that
 keeps the original public source IP is not, so make sure the gateway has no port forward to
-`HOST_IP:RPC_PORT` or `HOST_IP:BEACON_PORT`.
+`HOST_IP:RPC_PORT`, `HOST_IP:BEACON_PORT` or the P2P ports.
 
 ## Resource limits
 

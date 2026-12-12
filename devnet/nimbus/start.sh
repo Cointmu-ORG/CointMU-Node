@@ -8,9 +8,10 @@ exec /home/user/nimbus_beacon_node \
   --el=http://geth-nimbus:8551 \
   --jwt-secret=/secrets/jwt.hex \
   --non-interactive \
-  --nat=none \
-  --discv5=false \
-  --max-peers=4 \
+  --nat="extip:$HOST_IP" \
+  --tcp-port="$NIMBUS_P2P_PORT" \
+  --udp-port="$NIMBUS_P2P_PORT" \
+  --max-peers="$NIMBUS_MAX_PEERS" \
   --direct-peer="$(cat /data/direct-peer)" \
   --external-beacon-api-url=http://beacon:5052 \
   --trusted-block-root="$(cat /data/trusted-root)" \
