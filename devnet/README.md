@@ -76,7 +76,7 @@ rsync -a --delete --exclude contracts/out --exclude contracts/cache --exclude co
 | `scripts/down.sh` | Stops the containers. All data is kept. |
 | `scripts/status.sh` | Shows containers, chain ID/block, head slot/sync, justified/finalized epoch, validator status counts, NTP sync, volume sizes, free disk (warns < 5 GB) and memory. |
 | `scripts/logs.sh [service…]` | Follows logs (`docker logs` json-file, 10 MB × 3 per container). |
-| `scripts/reset.sh [--yes]` | Wipes the chain: removes only the volumes declared in `compose.yaml` and the slashing-protection DBs. Then regenerates genesis with a new timestamp and starts again. Secrets are kept, so the addresses stay the same. |
+| `scripts/reset.sh [--yes]` | Wipes the chain: removes only the volumes declared in `compose.yaml`, and moves the slashing-protection DBs (both VCs and Nimbus) to `backup/reset-<time>/` in the secrets dir. Then regenerates genesis with a new timestamp and starts again. Secrets are kept, so the addresses stay the same. |
 | `scripts/seed.sh` | Test data: funds 8 test accounts with 100 ETH, sends 20 transfers, deploys CMUT and CMUNFT, mints and moves some. Addresses go to `/var/lib/cointmu-devnet/seed.json`. |
 | `scripts/check-proxy.sh [beacon url] [spki pin] [rpc url]` | Run it from a LAN client. Without a beacon url it uses `HOST_IP:BEACON_PORT` from `config/host.env`. Checks that read-only beacon queries get through, and that writes, block production and keymanager paths get 405. With an `https://` URL and a pin (first line of `tls/pins.txt`), it also checks the pin, that TLS 1.1 is refused, and the RPC front. Exits 1 on any mismatch. |
 | `scripts/move-validators.sh <index>…` | Moves validators from the Lighthouse vc to Nimbus. Stops the vc first, disables the keys there, exports their EIP-3076 history, and starts the vc again. Then it waits until the keys show **no liveness for the 2 epochs after the stop**, and only then imports keys and history into Nimbus and starts it. Rollback is by hand (script header). |
@@ -86,7 +86,24 @@ rsync -a --delete --exclude contracts/out --exclude contracts/cache --exclude co
 | `scripts/doppelganger-test.sh` | **Do not run on this devnet** (maintainer decision, 2026-12-09). Starts keys on Nimbus that the vc still runs. In run 3, Nimbus did not detect the duplicate and proposed a block (see "Known behaviour"). |
 | `scripts/offline.sh <minutes>` | Stops `vc-offline` (validators 58–59) for that long, so they miss attestations and proposals, then starts it again. To run it detached: `systemd-run --unit cointmu-devnet-offline --collect /opt/cointmu-devnet/scripts/offline.sh 10`. |
 
-Containers use `restart: unless-stopped`, so the devnet comes back after a reboot.
+Containers use `restart: unless-stopped`, so the devnet comes back after a reboot. Nimbus is the
+exception (restart `"no"`, so a doppelganger exit 129 is never restarted by Docker):
+`host/nimbus-boot.sh`, run once per boot by `cointmu-devnet-nimbus.service`, starts it again
+unless its last exit was 129 or `nimbus.hold` exists in the secrets dir (create it before stopping
+Nimbus on purpose, delete it to let boots start it again).
+
+`host/devnet-alert.sh` runs every 5 minutes from cron. It alerts once when the head stops moving
+or geth stops answering, when a devnet container has exited (one-shot init/prep containers
+excepted; `offline.sh` runs trigger it too), and when geth-nimbus falls more than 64 blocks behind
+geth (it is the peer a rewound geth refills from). Alerts go to syslog (`journalctl -t
+cointmu-devnet-alert`) and, if `alert-webhook-url` exists in the secrets dir, as a JSON POST
+`{"content": "..."}` (Discord-compatible). It sends again when the condition clears.
+
+```bash
+install -m 644 host/cointmu-devnet-nimbus.service /etc/systemd/system/
+systemctl daemon-reload && systemctl enable cointmu-devnet-nimbus
+install -m 644 host/cointmu-devnet-alert.cron /etc/cron.d/cointmu-devnet-alert
+```
 
 ## Secrets (host only, never in git)
 
@@ -102,6 +119,9 @@ Containers use `restart: unless-stopped`, so the devnet comes back after a reboo
 | `jwt-nimbus.hex`, `keymanager-token` | Engine API secret (geth-nimbus ↔ nimbus) and the Nimbus keymanager token |
 | `tls/` | `key.pem`, `spare-key.pem`, `cert.pem` and `pins.txt` (SPKI pins of both keys) for the TLS fronts |
 | `moves/<time>/` | Per move: the vc definitions before the move and the exported interchange |
+| `backup/reset-<time>/` | Per reset: the slashing-protection DBs of the previous chain |
+| `nimbus.hold` | Optional, empty: keeps `nimbus-boot.sh` from starting Nimbus after a boot |
+| `alert-webhook-url` | Optional: the webhook URL `devnet-alert.sh` posts to |
 | `genesis-gen.log` | Generator output. It contains the mnemonic, because the generator runs with `set -x`. |
 
 To import a test account into a wallet, read it on the host:
