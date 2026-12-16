@@ -121,6 +121,7 @@ install -m 644 host/cointmu-devnet-alert.cron /etc/cron.d/cointmu-devnet-alert
 | `geth-nodekey` | geth's P2P node key (`--nodekey`). `reset.sh` keeps it, so geth's enode (`BOOTNODE_ENODE`, geth-nimbus's static peer) never changes. On first creation it is taken over from an existing `geth-data` volume. |
 | `keys/vc/`, `keys/vc-offline/` | Lighthouse keystores and passwords (62 + 2, disjoint). Moved keys stay here, with `enabled: false`. |
 | `keys/nimbus/` | Nimbus keystores, passwords and slashing DB (owned by `NIMBUS_UID`). `init-keys.sh` refuses a key enabled in both the vc and here. |
+| `nimbus-net/` | Nimbus's P2P network key (`network_key.json`, owned by `NIMBUS_UID`), written by Nimbus on its first start. `reset.sh` keeps it, so the peer ID and ENR (`BOOTNODE_ENR`) never change. Locked with Nimbus's built-in insecure password (`--insecure-netkey-password`, the only non-interactive option): only the file permissions protect it. |
 | `jwt-nimbus.hex`, `keymanager-token` | Engine API secret (geth-nimbus ↔ nimbus) and the Nimbus keymanager token |
 | `tls/` | `key.pem`, `spare-key.pem`, `cert.pem` and `pins.txt` (SPKI pins of both keys) for the TLS fronts |
 | `moves/<time>/` | Per move: the vc definitions before the move and the exported interchange |

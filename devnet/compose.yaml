@@ -265,6 +265,8 @@ services:
       - ${SECRETS_DIR}/keys/nimbus:/keys
       - ${SECRETS_DIR}/jwt-nimbus.hex:/secrets/jwt.hex:ro
       - ${SECRETS_DIR}/keymanager-token:/secrets/keymanager-token:ro
+      # Writable: nimbus creates its network key here on the first start (start.sh).
+      - ${SECRETS_DIR}/nimbus-net:/netkey
     # Read by start.sh: the ENR advertises HOST_IP and the published P2P port.
     environment:
       HOST_IP: ${HOST_IP}

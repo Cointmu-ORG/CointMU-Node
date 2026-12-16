@@ -7,6 +7,8 @@
 #   jwt-nimbus.hex     Engine API secret shared by geth-nimbus and nimbus
 #   keymanager-token   nimbus keymanager API token (N11)
 #   keys/nimbus/       nimbus keystores and passwords (filled by move-validators.sh)
+#   nimbus-net/        nimbus's P2P network key, which nimbus writes on its first start, so its
+#                      peer ID and ENR survive restarts and resets
 #   tls/               proxy TLS key + self-signed cert (IP SAN), a spare key, and pins.txt with
 #                      both base64 SHA-256 SPKI pins for the app (the spare allows a rotation
 #                      without an app release)
@@ -61,7 +63,8 @@ chmod 600 "$SECRETS_DIR"/*.txt "$SECRETS_DIR"/*.hex "$SECRETS_DIR/keymanager-tok
 # nimbus does not run as root, so it owns its own files (geth-nimbus, as root, still reads them).
 chown "$NIMBUS_UID:$NIMBUS_UID" "$SECRETS_DIR/jwt-nimbus.hex" "$SECRETS_DIR/keymanager-token"
 install -d -m 700 -o "$NIMBUS_UID" -g "$NIMBUS_UID" \
-  "$SECRETS_DIR/keys/nimbus" "$SECRETS_DIR/keys/nimbus/validators" "$SECRETS_DIR/keys/nimbus/secrets"
+  "$SECRETS_DIR/keys/nimbus" "$SECRETS_DIR/keys/nimbus/validators" "$SECRETS_DIR/keys/nimbus/secrets" \
+  "$SECRETS_DIR/nimbus-net"
 
 readonly TLS_DIR="$SECRETS_DIR/tls"
 readonly TLS_CERT_DAYS=825

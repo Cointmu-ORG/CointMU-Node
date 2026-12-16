@@ -8,12 +8,17 @@ root="$(cat /data/trusted-root)"
 if [ -n "$root" ]; then
   set -- --external-beacon-api-url=http://beacon:5052 --trusted-block-root="$root"
 fi
+# A fixed network key (SECRETS_DIR/nimbus-net) keeps the peer ID and the ENR (BOOTNODE_ENR) across
+# restarts; the default "random" made a new one on every start. Nimbus writes the keystore (0600)
+# on its first start. A non-interactive start can only lock it with Nimbus's built-in, publicly
+# known password, so the root-only secrets dir is what protects it.
 exec /home/user/nimbus_beacon_node "$@" \
   --network=/genesis/metadata \
   --data-dir=/data/beacon \
   --el=http://geth-nimbus:8551 \
   --jwt-secret=/secrets/jwt.hex \
   --non-interactive \
+  --netkey-file=/netkey/network_key.json --insecure-netkey-password \
   --nat="extip:$HOST_IP" \
   --tcp-port="$NIMBUS_P2P_PORT" \
   --udp-port="$NIMBUS_P2P_PORT" \
