@@ -1,28 +1,32 @@
 # Chain 1912: in-place PoW to PoS migration and rehearsals (plan)
 
-Status: **PLAN, for maintainer review (Dec 18–19).** Nothing in this document has been run. No
-server was accessed to write it, no transaction was sent, and the devnet was not touched.
-Scripts are written Dec 19–21 from the reviewed version of this plan.
+Status: **PLAN, revision 2 (maintainer review of Dec 16 applied).** Nothing in this document has
+been run. No server was accessed to write it, no transaction was sent, and the devnet was not
+touched. Scripts are written Dec 19–21 from the reviewed version of this plan.
 
 ## 0. Summary
 
 - Chain 1912 keeps every block and balance. The last PoW block `N` (frozen Jan 5) becomes the
   terminal block: `TTD = TD(N)`, and the beacon genesis state carries `N` as its latest execution
   payload header.
-- **Deviation from the brief (needs a maintainer decision):** the EIP-4788, EIP-2935, EIP-7002 and
-  EIP-7251 contracts **cannot be deployed on 1912 before the freeze**. Their keyless deployment
-  transactions run init code that uses `PUSH0` (Shanghai). 1912 runs London rules, so the
-  creation would fail, burn nonce 0 of the keyless sender, and the canonical address could never
-  get code. Without code at the 7002/7251 addresses every Prague block is invalid. Only the
-  deposit contract can go in before the freeze. The other four go in after relaunch, in a window
-  where Shanghai is active and Prague is not yet (section 5, R2).
-- So the fork schedule is staged, not "everything at genesis" as on the devnet: beacon genesis at
-  Bellatrix on top of `N`, Capella/Deneb (Shanghai/Cancun) one epoch later, Electra/Fulu
-  (Prague/Osaka) at a later epoch `E`, after the four contracts are verified (section 4, R3).
-- The beacon chain starts privately (maintainers only) around Jan 15–17 so Prague/Osaka can activate
-  and finalize before the public relaunch around Jan 24 (R4).
-- Rehearsal 1 (Dec 22) answers the open technical questions (database, genesis tool, fork
-  staging). Rehearsal 2 (Jan 1–3) runs the final scripts end to end and records step times.
+- The EIP-4788, EIP-2935, EIP-7002 and EIP-7251 contracts **cannot be deployed on 1912 before the
+  freeze**. Their keyless deployment transactions run init code that uses `PUSH0` (Shanghai). 1912
+  runs London rules, so the creation would fail, burn nonce 0 of the keyless sender, and the
+  canonical address could never get code. Only the deposit contract can go in before the freeze.
+- Fork order (maintainer decision): beacon genesis at Bellatrix on top of `N`; **Shanghai alone at
+  epoch 1** (Capella); the four system contracts are deployed and verified; then **Cancun, Prague
+  and Osaka together at epoch `E`** (Deneb, Electra, Fulu), around Jan 15–17.
+- Until the freeze, a daily read-only check watches the four keyless senders on 1912 (section 4.5.1).
+- **Genesis stake is real:** the maintainers deposit 32 CMU per validator through the deposit
+  contract on 1912 before the freeze, and the beacon genesis is built from those deposit logs.
+  Total supply does not grow.
+- 6 s slots, Lighthouse on every validating server, about 6 validating servers at genesis.
+- RPC from Jan 5 to Jan 24 is **read-only**: reads work, `eth_sendRawTransaction` and
+  `eth_sendTransaction` are refused.
+- The beacon chain starts privately (maintainers only) about Jan 13. `E` lands Jan 15–17. The
+  public relaunch is about Jan 24.
+- Rehearsal 1 (Dec 22) answers the open technical questions. Rehearsal 2 (Jan 1–3) runs the final
+  scripts end to end and records step times.
 
 ## 1. Server labels and host-only values
 
@@ -34,16 +38,18 @@ server numbers. The plan and scripts use labels:
 | `srv-a` | bootnode + miner (two geth processes) | validating server |
 | `srv-b` | miner, serves P2P and RPC (one geth process) | validating server |
 | `srv-c` | node + miner (two geth processes) | rehearsal host until Jan 5; wiped and rejoins as a full node (checkpoint sync) |
-| `srv-d` … | do not exist yet | validating servers (count is open question Q1) |
+| `srv-d` … `srv-g` | do not exist yet | validating servers (about 6 validating servers at genesis in total) |
 
 The label-to-host mapping, IPs, ports that differ per host, bootnode/ENR addresses and webhook
 URLs live in an untracked `mainnet/config/host.env` per server, as `devnet/config/host.env` does
-for the devnet. The CI `hygiene` job keeps rejecting private IPv4 in tracked files.
+for the devnet, and in repository variables where a build needs them. The CI `hygiene` job keeps
+rejecting private IPv4 in tracked files.
 
 ## 2. Current state (item 1)
 
 Source: the kit README (roles, ports, PM2) and the maintainers' ops notes from Oct–Nov 2026. The
-ops notes are not in this repo. **Every row needs a maintainer confirmation (Q-S1…Q-S8 below).**
+ops notes are not in this repo. **The maintainers confirm or correct this table in the PR
+(Q-S1…Q-S8).**
 
 | | `srv-a` | `srv-b` | `srv-c` |
 |---|---|---|---|
@@ -61,7 +67,7 @@ All datadirs sit under `~/cointmu-network` of the service user. Each miner has i
 Peering is a static mesh (`static-nodes.json`, `sync-peers.sh`). Outside peers (1.x app users'
 local nodes, some of which mine) connect too.
 
-Questions for the maintainers (not written down anywhere the plan could read):
+To confirm in the PR:
 
 - **Q-S1** Is the table above still true (processes, datadir names, binaries, RPC exposure)?
 - **Q-S2** Which hosts run `nginx` for RPC today, and which gateway address(es) do the 1.x app,
@@ -78,18 +84,19 @@ Questions for the maintainers (not written down anywhere the plan could read):
 
 | Date | Step |
 |---|---|
-| Dec 18–19 | Review of this plan; answers to open questions Q1–Q9 and Q-S1–Q-S8 |
-| Dec 19–21 | Scripts written under `mainnet/` (section 13), CI (shellcheck, hygiene) green |
-| **Dec 22** | **Rehearsal 1** on `srv-c` (section 11): find problems, answer R1 gates |
-| Dec 23–31 | Fixes from R1. Deposit contract deployed on the real 1912 by the deployer (R6). Announcements start |
-| **Jan 1–3** | **Rehearsal 2** on `srv-c` with a fresh copy (fallback Jan 3–4, never later) |
-| Jan 4–5 | Nonce bump of the deployer on real 1912 confirmed (R5). Final announcement |
-| **Jan 5** | Freeze on every server: pick `N`, stop, back up, verify (section 5) |
-| Jan 5–14 | EL upgrade on every server, chain config rendered, validator keys created, app pin PR |
-| ~Jan 15–17 | Beacon genesis (private). Shanghai/Cancun at epoch 1. Four system contracts deployed and verified |
-| Epoch `E` (~1–2 days later) | Prague/Osaka. Finality and request processing verified |
-| Jan 18–20 | Verification (section 9); app 2.0 release candidate with final pins |
-| **~Jan 24** | Public relaunch: gateways open, app 2.0 released, announcement. **Point of no return** |
+| From now to Jan 5 | Daily read-only check of the four keyless senders (section 4.5.1) |
+| Dec 18–19 | Review of this plan; Q-S1…Q-S8 confirmed in the PR |
+| Dec 19–21 | Scripts written under `mainnet/` (section 8), CI (shellcheck, hygiene) green |
+| **Dec 22** | **Rehearsal 1** on `srv-c` (section 5): find problems, answer the R1 gates |
+| Dec 23–31 | Fixes from R1. `GENESIS_FORK_VERSION` fixed. Deposit contract deployed on the real 1912 by the deployer (R6). New validating servers installed; validator keys created on every validating server (by Jan 1). Announcements start |
+| **Jan 1–3** | **Rehearsal 2** on `srv-c` with a fresh copy taken **before** any real deposit (fallback Jan 3–4, never later) |
+| Jan 3–4 | After the R2 copy is taken: maintainers make the real deposits; `verify-deposits.sh` passes. Deployer nonce bump confirmed (R5). Final announcement |
+| **Jan 5** | Freeze on every server: pick `N`, RPC read-only, stop, back up, verify (section 4.2) |
+| Jan 5–12 | EL upgrade on every server; chain config and `genesis.ssz` rendered from the deposit logs; app pin PR prepared |
+| ~Jan 13 | Beacon genesis (private). Shanghai at epoch 1. Four system contracts deployed and verified |
+| Epoch `E`, ~Jan 15–17 | Cancun + Prague + Osaka. Finality and request processing verified |
+| Jan 18–20 | Verification (section 4.9); app 2.0 release candidate with final pins |
+| **~Jan 24** | Public relaunch: RPC writes back on, gateways open, app 2.0 released, announcement. **Point of no return** |
 | After relaunch | `srv-c` wiped, rejoins via checkpoint sync |
 
 ## 4. Steps
@@ -102,16 +109,16 @@ writes a timestamped log line `step=<name> start/end duration_s=` so Rehearsal 2
 `preflight.sh` (read-only): NTP synchronized (`timedatectl` `NTPSynchronized=yes`, offset < 100 ms)
 or **fail**; free disk ≥ 2.5 × datadir size; geth versions; PM2/systemd state; UPS: the host's NUT
 client reports the UPS (`upsc`) and the guest has a shutdown timeout ≥ the measured clean stop time;
-P2P firewall rules present; the four keyless sender accounts (section 4.5) still have nonce 0 on
-1912.
+P2P firewall rules present; the keyless-sender check of section 4.5.1 passes.
 
 ### 4.2 Freeze and backup (item 2), Jan 5
 
 Order matters. Plain prose because a wrong order loses blocks:
 
-1. Check the deployer's nonce bump from Rehearsal 2 is mined on real 1912 (R5). Stop if not.
-2. Close RPC writes: the gateways stop forwarding to 1912 (RPC off, see Q9). This stops user
-   transactions from landing in a block after `N`.
+1. Check the deployer's nonce bump from Rehearsal 2 is mined on real 1912 (R5), the keyless-sender
+   check passes, and `verify-deposits.sh` reports every expected deposit. Stop if any fails.
+2. Make RPC read-only: switch the gateways to the method filter of section 4.2.1. From here on no
+   user transaction can enter a server's txpool.
 3. Close P2P on every server to everything except the other servers (firewall). Outside miners
    can no longer extend the servers' chain.
 4. Stop the server miners (`miner.stop()` via IPC, then the PM2 miner apps with the soft-shutdown).
@@ -119,9 +126,10 @@ Order matters. Plain prose because a wrong order loses blocks:
    number and hash. That block is `N`. If they differ, wait for the mesh to agree; never pick a
    block one server lacks.
 6. Record, using geth 1.10.26 RPC while it still reports it: `N`, `hash(N)`, `stateRoot(N)`,
-   `timestamp(N)`, `totalDifficulty(N)`, `TD(N-1)`. Write them to `freeze.json` and print its sha256.
-   `TTD = TD(N)`.
-7. Snapshot sample balances at `N` (section 9.2) into `balances-N.json`.
+   `timestamp(N)`, `totalDifficulty(N)`, `TD(N-1)`, and from the deposit contract at `N`:
+   `get_deposit_count()`, `get_deposit_root()` and its balance. Write them to `freeze.json` and
+   print its sha256. `TTD = TD(N)`.
+7. Snapshot sample balances at `N` (section 4.9) into `balances-N.json`.
 8. Stop every geth with the soft-shutdown and check `Blockchain stopped` in the log.
 9. Back up every datadir (both processes on `srv-a` and `srv-c`): `tar` + `zstd`, plus the
    nodekeys, start scripts, ecosystem files and binaries, with a sha256 manifest.
@@ -129,9 +137,36 @@ Order matters. Plain prose because a wrong order loses blocks:
 11. Restore test: unpack one archive per server into a scratch dir, start geth 1.10.26 on it with
     `--nodiscover --maxpeers 0 --http=false`, and check head = `N`, `hash(N)` and the sample
     balances. Delete the scratch copy.
+12. Start the read-only RPC node of section 4.2.1. Reads are down from step 8 to here (expected
+    under an hour; R2 measures it).
 
 Cost if a step is skipped: blocks or user transactions after `N` are lost (2–4), or rollback is
 impossible (9–11).
+
+#### 4.2.1 Read-only RPC, Jan 5–24 (item 11, maintainer decision)
+
+Two independent guards, so no user transaction waits in a txpool and lands in the private PoS
+phase:
+
+1. **Method filter in nginx.** Core nginx cannot read JSON-RPC bodies, so the filter uses the njs
+   module (`js_content`). It parses the body, handles batches, and forwards only methods on an
+   allowlist in `mainnet/nginx/rpc-read-methods.txt` (for example `eth_chainId`, `net_version`,
+   `web3_clientVersion`, `eth_blockNumber`, `eth_getBalance`, `eth_getTransactionCount`,
+   `eth_getCode`, `eth_getStorageAt`, `eth_call`, `eth_estimateGas`, `eth_gasPrice`,
+   `eth_getBlockBy*`, `eth_getTransactionBy*`, `eth_getTransactionReceipt`, `eth_getLogs`,
+   `eth_syncing`). Everything else, and explicitly `eth_sendRawTransaction` and
+   `eth_sendTransaction`, gets a JSON-RPC error with the same `id` and the message "1912 is being
+   migrated; transactions are refused until relaunch, see the announcement". A batch that contains
+   one refused method is refused whole. njs is a new package on the gateway hosts: it needs the
+   maintainers' approval (R18).
+2. **An isolated read node.** Reads are served by a geth 1.10.26 started from a backup copy at `N`,
+   with `--nodiscover --maxpeers 0`, no mining, no static peers, P2P firewalled. It never peers with
+   the PoS chain and its datadir is deleted at relaunch. Even a transaction that got past the
+   filter could only sit in this node's pool and is never mined anywhere.
+
+`check-readonly.sh` sends each refused method (single and in a batch) and expects the refusal, and
+sends each allowed read and expects a result at `N`. The explorer, the bot and the telemetry read
+from the same endpoint during the window.
 
 ### 4.3 geth 1.10.26 → 1.17.11 on the existing data (item 3)
 
@@ -166,17 +201,22 @@ Time estimate for ~500k blocks: the ops notes record a 1.10.26 full sync of 282k
 Run the upgrade on one server first (`srv-a`), compare `hash(N)`/`stateRoot(N)`, then on the
 others. A server whose result differs is rebuilt from `srv-a`'s copy.
 
-Servers that run as validators but have no 1912 data yet (`srv-d` …, Q1) get a copy of an
-upgraded datadir before genesis (or sync from `srv-a` over P2P; R1 gate G9 decides).
+The new validating servers (`srv-d` … `srv-g`) have no 1912 data. They get a copy of an upgraded
+datadir before genesis, or sync from `srv-a` over P2P; R1 gate G9 decides.
 
 History: the servers keep the full pre-merge history, so a new node (`srv-c` after its wipe, the
-app's full mode) can sync it. geth 1.17 has `--history.chain` (chain history retention); R1 checks which value keeps and serves every pre-merge block (gate G8).
+app's full mode) can sync it. geth 1.17 has `--history.chain` (chain history retention); R1 checks
+which value keeps and serves every pre-merge block (gate G8).
 
 ### 4.4 The new 1912 chain config (item 4)
 
-Rendered by `render-chain-config.sh` from `freeze.json`, the deposit contract address, the validator
-list and the fork schedule. Output: `mainnet/chain-config/` with `genesis.json`, `config.yaml`,
-`genesis.ssz`, `boot_enr.yaml`, `bootnodes.txt`, and `pins.txt` (sha256 of each).
+Rendered by `render-chain-config.sh` from `freeze.json`, the deposit logs, the deposit contract
+address and the fork schedule. Output: `mainnet/chain-config/` with `genesis.json`, `config.yaml`,
+`genesis.ssz`, and `pins.txt` (sha256 of each). `bootnodes.txt` and `boot_enr.yaml` are rendered
+from `host.env` / repository variables and are **not** committed (bootnode addresses are not
+public, maintainer decision).
+
+Times: 6 s slots, so one epoch is 192 s and `time(epoch) = genesis_time + epoch × 192`.
 
 `genesis.json` = today's `genesis.json` with the same `alloc`, `extraData` and header fields (so the
 genesis block hash `e878d2..dd36ac` does not change), plus in `config`:
@@ -184,37 +224,46 @@ genesis block hash `e878d2..dd36ac` does not change), plus in `config`:
 | Field | Value |
 |---|---|
 | `terminalTotalDifficulty` | `TD(N)` |
-| `shanghaiTime`, `cancunTime` | beacon genesis time + 1 epoch (Capella/Deneb epoch 1) |
-| `pragueTime`, `osakaTime` | genesis time + `E` epochs (Electra/Fulu epoch `E`) |
-| `bpo1Time`, `bpo2Time` | same as `osakaTime`, mainnet's BPO1/BPO2 values (as the devnet) |
+| `shanghaiTime` | `time(1)` (Capella epoch 1) |
+| `cancunTime`, `pragueTime`, `osakaTime` | `time(E)` (Deneb, Electra and Fulu at epoch `E`) |
+| `bpo1Time`, `bpo2Time` | `time(E)`, mainnet's BPO1/BPO2 values (as the devnet) |
 | `blobSchedule` | as the devnet (cancun, prague, bpo1, bpo2) |
 | `depositContractAddress` | the address deployed in section 4.5 |
 
-Epoch-to-time: `time = genesis_time + epoch × 32 × SECONDS_PER_SLOT` (slot duration is Q4). The
-script asserts each EL time equals its CL epoch time, and `timestamp(N) < genesis_time`.
+The script asserts each EL time equals its CL epoch time, `timestamp(N) < genesis_time`, and
+`time(E)` lies in the Jan 15–17 window with at least one day after `time(1)`.
 
-`config.yaml`: mainnet preset, `CONFIG_NAME` of our choice, new fork versions (never the devnet's),
-`TERMINAL_TOTAL_DIFFICULTY: TD(N)`, `ALTAIR/BELLATRIX_FORK_EPOCH: 0`, `CAPELLA/DENEB_FORK_EPOCH: 1`,
-`ELECTRA/FULU_FORK_EPOCH: E`, `GLOAS` and later off, `DEPOSIT_CHAIN_ID`/`DEPOSIT_NETWORK_ID: 1912`,
-`DEPOSIT_CONTRACT_ADDRESS`, `MIN_GENESIS_ACTIVE_VALIDATOR_COUNT` = number of genesis validators,
-`MIN_GENESIS_TIME` and `GENESIS_DELAY` so that genesis lands in the private window.
+`config.yaml`: mainnet preset, `SLOT_DURATION_MS: 6000`, `CONFIG_NAME` of our choice,
+`GENESIS_FORK_VERSION` and the later fork versions new (never the devnet's), fixed **before** any
+validator key is created because every deposit signature commits to it (R19),
+`TERMINAL_TOTAL_DIFFICULTY: TD(N)`, `ALTAIR/BELLATRIX_FORK_EPOCH: 0`, `CAPELLA_FORK_EPOCH: 1`,
+`DENEB/ELECTRA/FULU_FORK_EPOCH: E`, `GLOAS` and later off, `DEPOSIT_CHAIN_ID`/`DEPOSIT_NETWORK_ID:
+1912`, `DEPOSIT_CONTRACT_ADDRESS`, `MIN_GENESIS_ACTIVE_VALIDATOR_COUNT` = the number of genesis
+deposits, `MIN_GENESIS_TIME` and `GENESIS_DELAY` so that genesis lands about Jan 13.
 
 `genesis.ssz`: genesis state at Bellatrix whose `latest_execution_payload_header` is block `N`
 (`block_hash = hash(N)`, `state_root`, `receipts_root`, `logs_bloom`, `prev_randao = mixHash`,
 `block_number`, `gas_limit`, `gas_used`, `timestamp`, `extra_data`, `base_fee_per_gas`,
-`transactions_root`), and the validators from the per-server lists (section 4.6). Starting at
-Bellatrix keeps the header type equal to a pre-Shanghai block (no withdrawals or blob fields). The
-tool is chosen in R1 (gate G3): it must take an explicit execution header and a list of pubkeys
-plus withdrawal credentials instead of one mnemonic. Candidates: Lighthouse `lcli`,
-`eth-beacon-genesis`. The script then loads `genesis.ssz` in a beacon node and checks
-`block_hash == hash(N)` and the validator count.
+`transactions_root`). Starting at Bellatrix keeps the header type equal to a pre-Shanghai block (no
+withdrawals or blob fields). The validators come from the `DepositEvent` logs of the deposit
+contract up to `N`, processed as the spec's genesis deposits: `eth1_data = { deposit_root,
+deposit_count, block_hash = hash(N) }` and `eth1_deposit_index = deposit_count`, so the first
+deposit after genesis continues the same tree. The tool is chosen in R1 (gate G3): it must build
+the state from deposit logs (or a verified deposit list) and an explicit execution header.
+Candidates: Lighthouse `lcli`, `eth-beacon-genesis`, or a small script around a spec
+implementation. The script then loads `genesis.ssz` in a Lighthouse beacon node and checks
+`block_hash == hash(N)`, the validator count, the deposit root and that every genesis balance is
+32 CMU.
 
 Pins for the app (as App #228/#238 did for the devnet): the `MAINNET` profile on the App's
-`MainPoS` branch already lists five placeholder files (`config.yaml`, `genesis.ssz`,
-`boot_enr.yaml`, `genesis.json`, `bootnodes.txt`) with `chainParams: null`. One App PR replaces the
-files and pins from `pins.txt` and sets `chainParams` (`genesisValidatorsRoot`, `beaconGenesisTime`,
-`slotDurationMs`, `depositContract { address, block }`). Same for the Contracts repo if it pins
-mainnet values. That PR merges only after R2 or the real render, never with rehearsal values.
+`MainPoS` branch lists five placeholder files (`config.yaml`, `genesis.ssz`, `boot_enr.yaml`,
+`genesis.json`, `bootnodes.txt`) with `chainParams: null`. One App PR replaces `config.yaml`,
+`genesis.ssz` and `genesis.json` with their pins from `pins.txt` and sets `chainParams`
+(`genesisValidatorsRoot`, `beaconGenesisTime`, `slotDurationMs: 6000`, `depositContract { address,
+block }`). Because bootnode addresses are not public, `bootnodes.txt` and `boot_enr.yaml` must come
+from repository variables at build time; that App PR changes how those two files are pinned (App
+decision). Same for the Contracts repo if it pins mainnet values. The PR merges only after the real
+render, never with rehearsal values.
 
 ### 4.5 System contracts (item 5)
 
@@ -223,7 +272,7 @@ Canonical addresses (identical to the devnet genesis alloc) and keyless senders 
 | Contract | Address | Init code uses `PUSH0` | Deploy on 1912 | Missing code at activation |
 |---|---|---|---|---|
 | Deposit contract | deployer-derived (not mainnet's `0x0000…219ab…`) | no (Solidity 0.6.11) | **before freeze** (Dec 23–31) | beacon deposits impossible |
-| EIP-4788 beacon roots | `0x000F3df6D732807Ef1319fB7B8bB8522d0Beac02`, sender `0x0B799C86a49DEeb90402691F1041aa3AF2d3C875` | yes | **after Shanghai, before Prague** | call fails silently (Cancun) |
+| EIP-4788 beacon roots | `0x000F3df6D732807Ef1319fB7B8bB8522d0Beac02`, sender `0x0B799C86a49DEeb90402691F1041aa3AF2d3C875` | yes | **after epoch 1, before `E`** | no-op in geth 1.17.11 (R16); not relied on |
 | EIP-2935 history | `0x0000F90827F1C53a10cb7A02335B175320002935`, sender `0x3462413Af4609098e1E27A490f554f260213D685` | yes | same | call fails silently |
 | EIP-7002 withdrawals | `0x00000961Ef480Eb55e80D19ad83579A64c007002`, sender `0x8646861A7cF453dDD086874d622b0696dE5b9674` | yes | same | **every Prague block invalid** |
 | EIP-7251 consolidations | `0x0000BBdDc7CE488642fb579F8B00f3a590007251`, sender `0x13d1913d623E6a9D8811736359E50fD31Fe54fCA` | yes | same | **every Prague block invalid** |
@@ -245,36 +294,91 @@ The four keyless contracts (after relaunch, private window between epoch 1 and `
 2. Submit the four raw transactions (copied from the EIPs, sha256 of each pinned in the script)
    to one server's local RPC, started for this step with `--rpc.allow-unprotected-txs`.
 3. Verify each: contract code keccak equals the devnet alloc code at the same address; contract
-   nonce 1; sender nonce 1. Prague time is final only after all four pass.
-4. If any fails before `E`: the epoch `E` is moved later in `config.yaml` and `genesis.json` on
-   every server before it arrives (and the app pins are not released yet, R4).
+   nonce 1; sender nonce 1. `E` stands only after all four pass.
+4. If any fails or is late: `E` is moved later in `config.yaml` and `genesis.json` on every server
+   before it arrives (all nodes are the maintainers' at that point, and the app pins are not
+   released yet, R4).
 
-Guard until then (R7): the alert job checks every 5 minutes, on real 1912 until the freeze and on
-PoS 1912 until the deploy, that the four senders still have nonce 0, and alerts on any balance.
-Anyone who funds a sender on 1912 PoW and submits the public keyless transaction burns that
-address for good.
+#### 4.5.1 Keyless-sender guard, from now until the freeze (maintainer decision)
 
-### 4.6 Beacon genesis, validator keys, start order, slashing protection (item 6)
+The presigned deploy transactions are public. If anyone funds one of the four senders on 1912
+and broadcasts its transaction while 1912 still runs London rules, the creation fails, nonce 0 is
+spent and that contract address is lost for good.
 
-Keys (`init-validator-keys.sh`, run **on each validating server**):
+Check, **read-only, once a day from now until Jan 5** (and in `preflight.sh`), for each sender:
+`eth_getBalance` at `latest`, `eth_getTransactionCount` at `latest` and at `pending`. Until
+`mainnet/scripts/guard-keyless.sh` and its daily cron (Discord alert) are merged, a maintainer runs
+this by hand against any 1912 node (`RPC_URL` from `host.env`, never committed):
 
-1. Generate a fresh mnemonic and keystores for that server's validators (count: Q1) into a
-   root-only secrets dir. Nothing secret leaves the server. No key is copied to another server.
-2. Withdrawal credentials: per server, type and address from Q6.
-3. Output only the public list: pubkeys + withdrawal credentials + amount, as JSON with its sha256.
-   The maintainers collect the lists and render the genesis from them (section 4.4).
+```bash
+# Read-only. Every result must be "0x0".
+for a in 0x0B799C86a49DEeb90402691F1041aa3AF2d3C875 0x3462413Af4609098e1E27A490f554f260213D685 \
+         0x8646861A7cF453dDD086874d622b0696dE5b9674 0x13d1913d623E6a9D8811736359E50fD31Fe54fCA; do
+  for q in "eth_getBalance latest" "eth_getTransactionCount latest" "eth_getTransactionCount pending"; do
+    read -r method tag <<< "$q"
+    printf '%s %s %s: ' "$a" "$method" "$tag"
+    curl -s -H 'Content-Type: application/json' \
+      --data "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$method\",\"params\":[\"$a\",\"$tag\"]}" \
+      "$RPC_URL"
+    echo
+  done
+done
+```
+
+What a result means and what happens (R17):
+
+| Level | Seen | Meaning | Action |
+|---|---|---|---|
+| OK | balance 0, both nonces 0 | nothing to do | none |
+| WARN | 0 < balance < 0.25 CMU, nonces 0 | the deploy transaction cannot pay 250,000 gas × 1000 gwei, so no miner can include it | alert; the check runs every 5 minutes (alert cron) until the freeze; a top-up to 0.25 CMU is the next step to watch for |
+| CRITICAL | balance ≥ 0.25 CMU, or `pending` nonce > 0 | the deploy transaction can land in any next block | alert at once; the maintainers decide within the hour between an **emergency freeze now** (section 4.2 steps 2–4 immediately, `N` = the agreed head before the transaction is mined; deposits and R2 not yet done move into the migration window or the schedule slips) and accepting the risk until Jan 5 |
+| LOST | `latest` nonce > 0 and no code at the target | the creation failed on London rules; the address is lost on this chain | the maintainers choose: **(a)** a terminal block before the burn: `N` = the block before the failed creation, every server is set back to it (`debug_setHead` on 1.10.26) before the backup; all later blocks are dropped, including user transactions and any deposits after it, which must be repeated and announced; or **(b)** keep the chain: for 7002 or 7251, Prague/Osaka can never activate with stock clients, so 1912 stays at Shanghai/Cancun; for 4788 or 2935, the forks still activate (the calls are no-ops) but the contract is missing for good |
+
+Option (a) is the only way to keep Prague on 1912 after a 7002/7251 burn, so the daily check (and
+the 5-minute check after any WARN) aims to catch CRITICAL before LOST.
+
+### 4.6 Validator keys, deposits, beacon genesis, start order, slashing protection (item 6)
+
+Client: **Lighthouse** beacon node and validator client on every validating server, as on the
+devnet. Validators: about 6 validating servers at genesis, `n` validators each (`n` still open);
+more servers and validators can join after relaunch through normal deposits.
+
+Keys (`init-validator-keys.sh`, run **on each validating server**, by Jan 1):
+
+1. Generate a fresh mnemonic and keystores for that server's validators into a root-only secrets
+   dir, signed for the 1912 `GENESIS_FORK_VERSION`. Nothing secret leaves the server. No key is
+   copied to another server.
+2. Withdrawal credentials: `0x01` to the maintainers' withdrawal address (no Safe exists on 1912
+   yet). The address is public and recorded in the deposit list.
+3. Output only the public deposit data (pubkey, withdrawal credentials, amount 32 CMU, signature,
+   `deposit_data_root`), as JSON with its sha256.
 4. Back up the mnemonic offline (paper or encrypted media, the maintainers' choice); it is the only
    way to rebuild the keys.
+
+Deposits (real 1912, **Jan 3–4, after the R2 copy is taken**, before the freeze):
+
+1. `check-deposit-data.sh` checks each entry before any CMU moves: BLS signature valid for the 1912
+   deposit domain, amount 32 CMU, credentials `0x01` + the agreed address, `deposit_data_root`
+   correct, no duplicate pubkey. A deposit with a bad signature is ignored at genesis and its 32 CMU
+   stay locked in the contract.
+2. The maintainers send `deposit()` with 32 CMU per validator from their own balances. The script
+   prints the calldata; the maintainers sign in their own wallets. No server key signs it.
+3. `verify-deposits.sh` (read-only) reads the `DepositEvent` logs: every expected pubkey once,
+   amount 32 CMU, `get_deposit_count()` = number of validators, contract balance = 32 CMU × number
+   of validators.
+
+Beacon genesis: built from those deposit logs at `N` (section 4.4). Total supply does not grow:
+the genesis stake is the CMU locked in the deposit contract.
 
 Start order on each server (systemd units, not PM2, for the new stack):
 
 1. Preflight (NTP gate).
 2. geth 1.17.11 on the upgraded datadir: JWT secret, P2P static peers = the other servers only,
    engine API on localhost. Wait until head = `N`.
-3. Beacon node: `config.yaml` + `genesis.ssz`, genesis sync (no checkpoint), peers from
-   `boot_enr.yaml`, `--prune-payloads=false` (Lighthouse) or full block history (Nimbus, Q2).
+3. Lighthouse beacon node: `config.yaml` + `genesis.ssz`, genesis sync (no checkpoint), peers from
+   `boot_enr.yaml`, `--prune-payloads=false`.
 4. Wait until every server's beacon node has ≥ 2 peers and is at genesis.
-5. Validator client last, with doppelganger protection on and a new, empty slashing DB.
+5. Lighthouse validator client last, with doppelganger protection on and a new, empty slashing DB.
 
 Across servers: all EL + beacon nodes run before `genesis_time`; validator clients start before
 it. Slashing protection:
@@ -290,18 +394,17 @@ it. Slashing protection:
    adds: guest shutdown timeout ≥ measured clean-stop time of EL + beacon node (R1 measures it);
    `TimeoutStopSec` on the units ≥ that; VMs have the guest agent. R1 tests a `shutdown` of the
    rehearsal stack and checks that geth logs a clean stop and restarts at its head.
-2. **Two independent synced ELs** per network at least: every validating server runs its own
-   geth, peered with the others, so a rolled-back geth refills from a peer.
-3. **Payload history on the beacon:** Lighthouse `--prune-payloads=false`; Nimbus full block
-   history (exact flag checked in R1).
+2. **Two independent synced ELs** at least: every validating server runs its own geth, peered with
+   the others, so a rolled-back geth refills from a peer.
+3. **Payload history on the beacon:** Lighthouse `--prune-payloads=false` on every server.
 4. **NTP** synchronized on every host: preflight gate plus an alert.
 5. **Restart after boot** via a boot unit that, like `devnet/host/nimbus-boot.sh`, starts the
-   validator client unless its last exit was the doppelganger exit (Nimbus 129; Lighthouse's code
-   checked in R1) or a hold file exists.
+   validator client unless its last exit was Lighthouse's doppelganger exit (code checked in R1) or
+   a hold file exists.
 6. **Alerts** to the Discord telemetry, every 5 minutes, like `devnet/host/devnet-alert.sh`: EL head
    unchanged for 5 min; finality lag > 4 epochs; any EL/beacon/validator process exited; NTP not
-   synchronized; EL peers < 2; free disk < 10 %. Plus the keyless-sender guard (4.5) until the
-   deploy.
+   synchronized; EL peers < 2; free disk < 10 %. Plus the keyless-sender guard (4.5.1) until the
+   freeze.
 
 ### 4.8 Gateways, explorer, bot, telemetry (item 8)
 
@@ -310,7 +413,8 @@ it. Slashing protection:
   script prints the SPKI pin (base64 SHA-256). Pins and gateway addresses go into the app build
   secrets (`gatewayEndpoints.ts` is generated at build), never into a tracked file.
 - The legacy plain-HTTP RPC for 1.x wallets and the CLI stays at the address they use today
-  (Q-S2), now served by geth 1.17.
+  (Q-S2): read-only (section 4.2.1) from Jan 5 to the relaunch, then served by geth 1.17 with writes
+  back on.
 - Checks (`check-services.sh`): TLS handshake and SPKI pin per gateway; `eth_chainId = 0x778`;
   beacon `/eth/v1/beacon/genesis` = pinned genesis root and time; explorer indexes across `N`
   without a reorg error and shows proposers (fee recipients) instead of miners; the bot reads the
@@ -324,18 +428,20 @@ it. Slashing protection:
 1. **Finality:** finalized epoch advances, lag ≤ 3 epochs, ≥ 95 % of validators live, on every
    beacon node the same finalized root.
 2. **Balances:** `balances-N.json` holds a fixed sample: the 20 largest holders, the deployer,
-   every known contract, and 50 random accounts with activity. At block `N` on 1.17 every balance,
-   nonce and code hash equals the 1.10.26 value. At the head the accounts without new
-   transactions are unchanged.
-3. **1.x compatibility:** against the legacy RPC, replay the JSON-RPC calls the 1.x app and the CLI
+   every maintainer depositor, every known contract, and 50 random accounts with activity. At block
+   `N` on 1.17 every balance, nonce and code hash equals the 1.10.26 value. At the head the accounts
+   without new transactions are unchanged.
+3. **Supply:** deposit contract balance at `N` = 32 CMU × genesis validators = sum of genesis
+   balances in `genesis.ssz`; every genesis validator is active at epoch 0.
+4. **1.x compatibility:** against the legacy RPC, replay the JSON-RPC calls the 1.x app and the CLI
    make (balance, nonce, gas price/estimate, `sendRawTransaction` legacy and EIP-1559, receipt,
    logs, block by number/hash). Expected to fail only: mining calls (`eth_mining`, `eth_hashrate`,
    `miner_*`) and any response field geth 1.17 no longer returns (listed by gate G7). The list of
    calls comes from the 1.x app and CLI code, fixed before R2.
-4. **App 2.0 light mode** against the TLS gateways with the release-candidate pins: connects, pins
+5. **App 2.0 light mode** against the TLS gateways with the release-candidate pins: connects, pins
    match, balance and send work, beacon data shows.
-5. A deposit through the deposit contract after Electra is processed (EIP-6110), and one partial
-   withdrawal request through 7002 is processed (test validator from Q1).
+6. After `E`: one new deposit through the deposit contract is processed (EIP-6110), and one
+   partial withdrawal request through 7002 is processed (a maintainer validator).
 
 ### 4.10 Rollback (item 10)
 
@@ -347,13 +453,14 @@ it. Slashing protection:
 4. Start the nodes, then the miners. Keep P2P open to the servers only until the server miners have
    added blocks on top of `N`, then reopen it. Check the 1.10.26 flag that pins `N`'s hash
    (`--eth.requiredblocks`) in R1 and use it.
-5. Reopen RPC writes, then announce.
+5. Switch RPC back from read-only to read-write, stop the isolated read node, then announce.
 
-Rollback is lossless until the public relaunch, because until then only maintainer transactions
-(system-contract deploys) exist on the PoS chain. **Point of no return: the public relaunch
-(~Jan 24)**, when gateways accept user transactions and app 2.0 ships with the pins. After it, a
-rollback would drop users' PoS transactions and is not offered. Backups are kept until 30 days
-after relaunch.
+Rollback is lossless for users until the public relaunch, because until then only maintainer
+transactions (system-contract deploys) exist on the PoS chain. One cost stays: the genesis
+deposits (32 CMU × validators) remain locked in the deposit contract on the PoW chain, which has no
+withdrawal path (R21). **Point of no return: the public relaunch (~Jan 24)**, when RPC writes come
+back, gateways accept user transactions and app 2.0 ships with the pins. After it, a rollback would
+drop users' PoS transactions and is not offered. Backups are kept until 30 days after relaunch.
 
 ### 4.11 User communication (item 11)
 
@@ -362,15 +469,15 @@ Through the existing announcement feed, plus the channels the maintainers use:
 | When | Message |
 |---|---|
 | Dec 23 | Date of the freeze; balances are kept; mining ends Jan 5; the 1.x local node stops working |
-| Jan 2 | Reminder; do not send transactions after the freeze time; blocks mined after the freeze are discarded |
-| Jan 5 (freeze) | Chain paused; RPC off (or read-only, Q9); relaunch planned ~Jan 24 |
+| Jan 2 | Reminder; transactions are refused after the freeze time; blocks mined after the freeze are discarded |
+| Jan 5 (freeze) | Chain paused at block `N`; balances stay visible; sends are refused until relaunch; relaunch planned ~Jan 24 |
 | Weekly | Progress |
 | ~Jan 24 | Relaunch; update to app 2.0; what works in 1.x |
 
-What 1.x users see Jan 5–24: the app and the CLI cannot reach the RPC (or see balances at `N` if
-Q9 picks read-only), sends fail, mining stops. A 1.x local node stays at `N` or follows an
-outside PoW fork that is discarded. After relaunch: 1.x RPC wallet and CLI work for balances and
-sends; mining and the 1.x local node (geth 1.10.26 cannot follow PoS) do not.
+What 1.x users see Jan 5–24: the app and the CLI still show balances and history at `N` through the
+read-only RPC; a send fails with the migration error message; mining stops. A 1.x local node stays
+at `N` or follows an outside PoW fork that is discarded. After relaunch: 1.x RPC wallet and CLI work
+for balances and sends; mining and the 1.x local node (geth 1.10.26 cannot follow PoS) do not.
 
 ## 5. Rehearsals on `srv-c`
 
@@ -387,32 +494,41 @@ Setup:
    for 1.10.26, no static peers, and a firewall rule that drops its P2P ports for every source.
 4. The host's IO caps exempt this VM. Run the export/import with a temporary IO limit or at
    night (R11).
-5. Validators: one throwaway key set; same staged fork schedule with short epochs between forks.
+5. Validators: a small throwaway key set (for example 8) on Lighthouse; same fork order as
+   production (Shanghai at epoch 1, Cancun/Prague/Osaka at a short `E`); 6 s slots.
 
 Deployer and nonce (R5): the rehearsal signs **exactly one** transaction from the deployer: a
-transfer to a throwaway rehearsal key. The throwaway key does every other rehearsal transaction
-(deposit contract on the copy in R1, the four sender fundings). After each rehearsal the
-maintainers send one self-transaction from the deployer on real 1912, so the rehearsal
-transaction can never be replayed there. A replayed funding of a keyless sender on PoW 1912 would
-let anyone burn a system-contract address (section 4.5).
+transfer to a throwaway rehearsal key of 32 CMU × rehearsal validators + 2 CMU (on the copy only;
+the deployer must hold that balance on 1912 when the copy is taken). The throwaway key does every
+other rehearsal transaction: the deposit contract on the copy in R1, the rehearsal deposits, the
+four sender fundings. After each rehearsal the maintainers send one self-transaction from the
+deployer on real 1912, so the rehearsal transaction can never be replayed there. A replayed
+funding of a keyless sender on PoW 1912 would let anyone burn a system-contract address (section
+4.5.1).
+
+Deposits: R1 and R2 build their genesis from the throwaway deposits on the copy, with the same
+scripts as production. The R2 copy is taken **before** any real deposit (R20): a copy holding real
+deposits would put the production validators into the rehearsal genesis, offline, and the
+rehearsal chain could not finalize.
 
 Rehearsal 1 (Dec 22) gates:
 
 | Gate | Question | If it fails |
 |---|---|---|
 | G1 | 1.17.11 opens the 1.10 datadir; `hash(N)`, `stateRoot(N)` and samples equal | export/import (G2) |
-| G2 | export/import time and result | if > 3 h on `srv-c`, plan Jan 5–14 around it |
-| G3 | genesis tool builds a Bellatrix state on `N` from a pubkey list | build the header and state with `lcli` sub-commands or a small script; re-test before R2 |
+| G2 | export/import time and result | if > 3 h on `srv-c`, plan Jan 5–12 around it |
+| G3 | genesis tool builds a Bellatrix state on `N` from deposit logs | build it with `lcli` sub-commands or a small spec-based script; re-test before R2 |
 | G4 | EL accepts the new fork fields on the existing DB (`geth init`) | path B always |
-| G5 | first PoS block `N+1` produced; Capella/Deneb at epoch 1; four keyless deploys; Electra/Fulu at `E`; finality | fix config; re-run |
-| G6 | clean stop/start under a guest shutdown; doppelganger exit codes | adjust timeouts/units |
+| G5 | first PoS block `N+1` produced; Shanghai at epoch 1; four keyless deploys; Cancun/Prague/Osaka at `E`; finality | fix config; re-run |
+| G6 | clean stop/start under a guest shutdown; Lighthouse doppelganger exit code | adjust timeouts/units |
 | G7 | 1.x RPC call list against 1.17 | list the breaks for the announcement |
 | G8 | history flag so pre-merge blocks are served | — |
 | G9 | a fresh node syncs the whole chain from the rehearsal node (checkpoint + EL backfill) | ship datadir copies to new servers |
+| G10 | read-only filter: refused methods (single and batch) refused, reads answered | fix the njs filter before Jan 5 |
 
-Rehearsal 2 (Jan 1–3, fallback Jan 3–4): fresh copy (it contains the real deposit contract, R6),
-final scripts end to end in the production order, every step timed. Output: the step-time table
-that fixes the Jan 5–20 schedule, and a go/no-go.
+Rehearsal 2 (Jan 1–3, fallback Jan 3–4): fresh copy (it contains the real deposit contract, R6, and
+no real deposit), final scripts end to end in the production order, every step timed. Output: the
+step-time table that fixes the Jan 5–20 schedule, and a go/no-go.
 
 After the migration: `srv-c` is wiped completely (EL data, CL data, keys, slashing DB, rehearsal
 dirs and users), reinstalled with the new stack, and joins 1912 by checkpoint sync from a
@@ -422,14 +538,14 @@ validating server. Its 1.10.26 backup archives stay off-host until the backup re
 
 | # | Ruling | Cost if wrong |
 |---|---|---|
-| R1 | Tracked files use `srv-a/b/c`; real names only in `host.env` | Reviewers need the mapping; low |
+| R1 | Tracked files use `srv-a`…`srv-g`; real names only in `host.env` and repository variables | Reviewers need the mapping; low |
 | R2 | 4788/2935/7002/7251 deployed after Shanghai, not before the freeze | If deployed pre-freeze: canonical addresses burnt forever, Prague can never activate on 1912 |
-| R3 | Beacon genesis at Bellatrix on `N`; Capella/Deneb at epoch 1; Electra/Fulu at `E` | Chain does not start or forks at epoch 1; found in R1, costs a re-render |
-| R4 | Private genesis ~Jan 15–17, public relaunch ~Jan 24, app pins released only after Prague is verified | Less time for the EL upgrade on slow hosts; a Prague problem moves the relaunch |
+| R3 | Beacon genesis at Bellatrix on `N`; Shanghai alone at epoch 1; Cancun, Prague and Osaka together at `E` | Chain does not start or forks at a fork epoch; found in R1, costs a re-render |
+| R4 | Private genesis ~Jan 13, `E` ~Jan 15–17, public relaunch ~Jan 24, app pins released only after `E` is verified | Less time for the EL upgrade on slow hosts; a late contract moves `E` and maybe the relaunch |
 | R5 | Rehearsal signs exactly one deployer transaction; throwaway key does the rest; one self-tx after each rehearsal | If more deployer txs are signed, one self-tx leaves the rest replayable on 1912 (nonce shift, keyless-sender funding, burn risk) |
 | R6 | Deposit contract deployed on real 1912 Dec 23–31, between R1 and R2 | R2 would not start from the production state; deposit address in pins wrong |
-| R7 | Keyless-sender guard alert until the deploy | A burn goes unseen until Prague fails |
-| R8 | Freeze order: RPC writes off, P2P closed, miners stopped, `N` = head agreed by all servers | Lost user transactions or an `N` some server lacks |
+| R7 | Keyless-sender check daily from now to Jan 5, every 5 minutes after any WARN | A burn goes unseen until Prague fails |
+| R8 | Freeze order: RPC read-only, P2P closed, miners stopped, `N` = head agreed by all servers | Lost user transactions or an `N` some server lacks |
 | R9 | Two backup copies, sha256 manifest, restore test on 1.10.26 | No working rollback |
 | R10 | Upgrade always on a copy first; rollback only from archives, never a binary downgrade | A changed DB that neither version opens |
 | R11 | `srv-c` miner stopped during rehearsals; IO-limited or night-time import | Production node or the host's other containers stall |
@@ -437,37 +553,62 @@ validating server. Its 1.10.26 backup archives stay off-host until the backup re
 | R13 | Full pre-merge history kept on the servers | New nodes and app full mode cannot sync |
 | R14 | Point of no return = public relaunch | Rollback after it would drop user transactions |
 | R15 | Scripts under `mainnet/`, same layout and rules as `devnet/` | Rework if the maintainers want another layout |
+| R16 | **Proven, not relied on:** a Cancun block with no code at the 4788 address is a no-op in geth 1.17.11. `core/state_processor.go` `ProcessBeaconBlockRoot` ignores the call's result ("Unchecked system call (EIP-4788), failures are ignored as spec"), and `core/vm/evm.go` `Call` returns at once without creating the account when the target does not exist, the value is 0 and EIP-158 is active. EIP-4788: "if no code exists at `BEACON_ROOTS_ADDRESS`, the call must fail silently". The plan still deploys 4788 before Cancun (maintainer decision) | None for the chain; the order costs nothing extra |
+| R17 | Keyless-sender response levels (WARN < 0.25 CMU, CRITICAL ≥ 0.25 CMU or pending nonce, LOST = nonce spent) and options (emergency freeze; terminal block before a burn; or no Prague) | A burn of 7002/7251 found too late leaves 1912 without Prague |
+| R18 | Read-only RPC: njs allowlist filter in nginx **plus** an isolated, throwaway 1.10.26 read node at `N`. njs is a new package on the gateway hosts and needs approval | Without njs a body filter needs another proxy; without the isolated node one filter bug could let a transaction wait for the PoS phase |
+| R19 | `GENESIS_FORK_VERSION` fixed before key generation and never changed after the first deposit | A change invalidates every deposit signature: deposits ignored, 32 CMU each locked |
+| R20 | Real deposits only after the R2 copy is taken; deposit data checked before any CMU moves | Rehearsal genesis with offline production validators (no finality); a bad deposit locks 32 CMU |
+| R21 | A rollback leaves the genesis deposits locked in the PoW deposit contract | 32 CMU × validators of maintainer funds unusable on the PoW chain |
 
-## 7. Open questions for the maintainers (not decided here)
+## 7. Decisions and open items
 
-- **Q1** Number of validating servers on 1912 (6 or 7) and validators per server. Also: are the new
-  servers able to hold a copy of the chain data before genesis (G9)?
-- **Q2** Consensus client on the servers: Lighthouse (as the devnet), Nimbus, or a mix.
-- **Q3** Staking-pool contracts at relaunch or later (they need the external audit first).
-- **Q4** Slot duration: 12 s (mainnet) or 6 s (devnet). It fixes epoch times and `E`.
-- **Q5** Genesis stake: the genesis validators' balances are created in the beacon state and are
-  not backed by CMU on the EL (total supply grows by validators × 32 CMU), unless the validators
-  deposit through the deposit contract before the freeze. Which one?
-- **Q6** Withdrawal credentials per server: `0x01` or `0x02`, and which address.
-- **Q7** Bootnode and ENR addresses for 1912 in the app's pinned `bootnodes.txt` / `boot_enr.yaml`:
-  may they be public, or only in the build secrets like the gateways?
-- **Q8** Epoch `E` for Prague/Osaka (proposal: about one day after genesis).
-- **Q9** RPC from Jan 5 to Jan 24: off (proposal), or a read-only node at `N`.
+Maintainer decisions (review of Dec 16):
+
+| # | Decision |
+|---|---|
+| D1 | Shanghai at epoch 1; Cancun, Prague and Osaka together at `E` after the four contracts are deployed and verified |
+| D2 | Daily read-only keyless-sender check until the freeze (section 4.5.1) |
+| D3 | RPC read-only Jan 5–24; `eth_sendRawTransaction` and `eth_sendTransaction` refused |
+| D4 | About 6 validating servers at genesis; more may join later |
+| D5 | Lighthouse on every validating server |
+| D6 | Staking-pool contracts not at relaunch; after the external audit |
+| D7 | 6 s slots |
+| D8 | Real deposits of 32 CMU per validator before the freeze; genesis from the deposit logs |
+| D9 | Withdrawal credentials `0x01` to a maintainer address |
+| D10 | Bootnode addresses not public: `host.env` and repository variables only |
+| D11 | `E` after the contracts are verified, ~Jan 15–17 |
+
+Still open:
+
+- **O1** Validators per server (`n`), and the final server count before the keys are created
+  (Jan 1). The deposit total is 32 CMU × 6 × `n`.
+- **O2** The maintainer withdrawal address, and which maintainer accounts fund the deposits.
+- **O3** Approval of the njs module on the gateway hosts (R18).
+- **O4** Q-S1…Q-S8, to be confirmed in the PR.
+- **O5** App: how `bootnodes.txt` and `boot_enr.yaml` are supplied and pinned when they come from
+  repository variables (App decision).
 
 ## 8. Script layout (written Dec 19–21)
 
 ```
 mainnet/
   config/host.env.example        labels, ports, peers, webhook (fake values)
-  config/fork-schedule.env       slot duration, E, genesis delay (from Q4, Q8)
-  chain-config/                  rendered output, pinned by sha256
+  config/fork-schedule.env       slot duration, E, genesis delay, fork versions
+  chain-config/                  rendered public output, pinned by sha256
+  nginx/rpc-readonly.js          4.2.1 njs filter
+  nginx/rpc-read-methods.txt     4.2.1 allowlist
+  scripts/guard-keyless.sh       4.5.1 (read-only, daily cron)
   scripts/preflight.sh           4.1
   scripts/freeze.sh              4.2 steps 1-8
   scripts/backup.sh              4.2 steps 9-11
+  scripts/readonly-node.sh       4.2.1 isolated read node
+  scripts/check-readonly.sh      4.2.1
   scripts/upgrade-el.sh          4.3 (--path direct|import)
   scripts/deploy-deposit.sh      4.5 (before freeze)
   scripts/deploy-system.sh       4.5 (keyless, after Shanghai)
   scripts/init-validator-keys.sh 4.6
+  scripts/check-deposit-data.sh  4.6 (before any deposit)
+  scripts/verify-deposits.sh     4.6 (read-only)
   scripts/render-chain-config.sh 4.4
   scripts/start.sh               4.6 order
   scripts/verify.sh              4.9
