@@ -3,6 +3,7 @@
 #   mnemonic.txt       validators 0-63 + premine faucet (dev-only, never related to chain 1912)
 #   test-mnemonic.txt  test wallet accounts used by seed.sh
 #   jwt.hex            Engine API secret shared by geth and the beacon node
+#   geth-nodekey       geth's P2P node key (--nodekey), so its enode survives resets
 #   jwt-nimbus.hex     Engine API secret shared by geth-nimbus and nimbus
 #   keymanager-token   nimbus keymanager API token (N11)
 #   keys/nimbus/       nimbus keystores and passwords (filled by move-validators.sh)
@@ -36,13 +37,27 @@ write_once() {
 
 new_jwt() { openssl rand -hex 32; }
 
+# Takes over the key of an existing geth datadir, so introducing this file keeps geth's enode
+# (BOOTNODE_ENODE, geth-nimbus's static peer). A new key only when there is no such datadir.
+new_geth_nodekey() {
+  local volume="${COMPOSE_PROJECT_NAME}_geth-data"
+  if docker volume inspect "$volume" > /dev/null 2>&1 &&
+    docker run --rm --network none -v "$volume:/data:ro" --entrypoint cat "$GETH_IMAGE" \
+      /data/geth/nodekey 2> /dev/null; then
+    return
+  fi
+  openssl rand -hex 32
+}
+
 write_once "$SECRETS_DIR/mnemonic.txt" new_mnemonic
 write_once "$SECRETS_DIR/test-mnemonic.txt" new_mnemonic
 write_once "$SECRETS_DIR/jwt.hex" new_jwt
+write_once "$SECRETS_DIR/geth-nodekey" new_geth_nodekey
 write_once "$SECRETS_DIR/jwt-nimbus.hex" new_jwt
 write_once "$SECRETS_DIR/keymanager-token" new_jwt
 
-chmod 600 "$SECRETS_DIR"/*.txt "$SECRETS_DIR"/*.hex "$SECRETS_DIR/keymanager-token"
+chmod 600 "$SECRETS_DIR"/*.txt "$SECRETS_DIR"/*.hex "$SECRETS_DIR/keymanager-token" \
+  "$SECRETS_DIR/geth-nodekey"
 # nimbus does not run as root, so it owns its own files (geth-nimbus, as root, still reads them).
 chown "$NIMBUS_UID:$NIMBUS_UID" "$SECRETS_DIR/jwt-nimbus.hex" "$SECRETS_DIR/keymanager-token"
 install -d -m 700 -o "$NIMBUS_UID" -g "$NIMBUS_UID" \

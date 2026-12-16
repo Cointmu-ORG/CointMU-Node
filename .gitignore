@@ -14,3 +14,5 @@ devnet/config/host.env
 # Real peer list and kit settings (see bootnodes.example.txt and kit.env.example).
 /bootnodes.txt
 /kit.env
+# Generated on the host from the geth node key (devnet/scripts/gen-geth-nimbus-config.sh).
+devnet/config/geth-nimbus.toml
