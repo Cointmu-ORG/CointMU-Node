@@ -15,6 +15,7 @@ Kit untuk membuat full node chain CointMU (Geth 1.10.26, network/chain ID 1912, 
 | `scripts/sync-peers.sh` | Memperbarui peer node yang sedang jalan **tanpa restart** (`static-nodes.json` + `admin.addPeer`). |
 | `scripts/preflight.sh` | Cek host: versi geth, NTP, qemu-guest-agent, disk/LVM, port, pm2. Hanya membaca. |
 | `devnet/` | PoS devnet (chain 19129) for UI/app testing only. See [devnet/README.md](devnet/README.md). |
+| `mainnet/guard/` | Read-only guard on the four EIP system-contract keyless deployers on 1912 until the PoS migration freeze. See [mainnet/guard/README.md](mainnet/guard/README.md). |
 | `templates/` | Template start script, ecosystem PM2, soft-shutdown, drop-in systemd. |
 
 ## Konfigurasi host (tidak di-commit)
