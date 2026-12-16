@@ -1,0 +1,3 @@
+# Devnet health alert every 5 minutes (host/devnet-alert.sh). Its own errors go to syslog.
+# Install: install -m 644 host/cointmu-devnet-alert.cron /etc/cron.d/cointmu-devnet-alert
+*/5 * * * * root /opt/cointmu-devnet/host/devnet-alert.sh 2>&1 | logger -t cointmu-devnet-alert

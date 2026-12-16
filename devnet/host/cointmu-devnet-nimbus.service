@@ -1,0 +1,14 @@
+# Starts nimbus once after each boot (nimbus has restart "no"), unless it exited 129
+# (doppelganger) or $SECRETS_DIR/nimbus.hold exists. See host/nimbus-boot.sh.
+# Install: install -m 644 host/cointmu-devnet-nimbus.service /etc/systemd/system/ && systemctl enable cointmu-devnet-nimbus
+[Unit]
+Description=CointMU devnet: start nimbus after boot unless held or doppelganger-stopped
+After=docker.service cointmu-devnet-fw.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/cointmu-devnet/host/nimbus-boot.sh
+
+[Install]
+WantedBy=multi-user.target
