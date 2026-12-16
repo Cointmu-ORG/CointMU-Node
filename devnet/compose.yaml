@@ -132,6 +132,10 @@ services:
       - --execution-jwt=/secrets/jwt.hex
       # Fulu with a single node: custody every data column.
       - --supernode
+      # Keep finalized execution payloads, so a second copy of every execution block survives here.
+      # On 2026-12-15 geth rewound after an unclean stop (path scheme keeps recent state in memory)
+      # and the pruned payloads were the last copy of the lost blocks.
+      - --prune-payloads=false
       # No boot nodes (none in testnet-dir), no UPnP, fixed ENR. The engine network has no route
       # out, so the only possible peer is the nimbus service, which dials in.
       - --target-peers=4
