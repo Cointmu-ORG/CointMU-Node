@@ -29,7 +29,8 @@ config/devnet.env     non-secret settings and pinned images
 config/host.env.example  template for config/host.env (untracked): host address, ports, firewall ranges
 config/values.env     genesis-generator overrides (chain ID, forks, slot time, validators)
 config/mnemonics.yaml validator ranges and withdrawal credential types
-config/geth-nimbus.toml static peer of the second geth (the first geth)
+config/geth-nimbus.toml static peer of the second geth (the first geth); untracked, written by
+                      scripts/gen-geth-nimbus-config.sh from geth's node key
 nginx/                read-only beacon proxy (full allowlist in the config header) + TLS fronts
 nimbus/               nimbus-prep (direct peer, trusted root) and start scripts
 host/                 DOCKER-USER firewall script + systemd unit
@@ -62,17 +63,20 @@ Every script stops with an error when the file or one of these values is missing
 ## Operations
 
 The scripts run **on the host as root**, from `/opt/cointmu-devnet`. Deploy or update the code
-from a checkout like this (the host needs no git credentials). The `config/host.env` exclude keeps
-`--delete` from removing the host's settings:
+from a checkout like this (the host needs no git credentials). The `config/host.env` and
+`config/geth-nimbus.toml` excludes keep `--delete` from removing the host's settings and the
+generated static peer:
 
 ```bash
 rsync -a --delete --exclude contracts/out --exclude contracts/cache --exclude config/host.env \
+  --exclude config/geth-nimbus.toml \
   -e 'ssh -p <ssh port>' devnet/ root@<devnet host>:/opt/cointmu-devnet/
 ```
 
 | Command | What it does |
 |---|---|
-| `scripts/up.sh` | First run: creates secrets, genesis and keys. Then applies the firewall and starts everything. |
+| `scripts/up.sh` | First run: creates secrets, genesis and keys. Then writes `config/geth-nimbus.toml`, applies the firewall and starts everything. |
+| `scripts/gen-geth-nimbus-config.sh` | Writes `config/geth-nimbus.toml`: geth-nimbus's static peer, geth's enode derived from `geth-nodekey`. Run by `up.sh`; after running it by hand, recreate geth-nimbus. |
 | `scripts/down.sh` | Stops the containers. All data is kept. |
 | `scripts/status.sh` | Shows containers, chain ID/block, head slot/sync, justified/finalized epoch, validator status counts, NTP sync, volume sizes, free disk (warns < 5 GB) and memory. |
 | `scripts/logs.sh [service…]` | Follows logs (`docker logs` json-file, 10 MB × 3 per container). |
@@ -114,6 +118,7 @@ install -m 644 host/cointmu-devnet-alert.cron /etc/cron.d/cointmu-devnet-alert
 | `mnemonic.txt` | Dev-only mnemonic for validators 0–63. Its account 0 is the premine faucet. Never related to chain 1912. |
 | `test-mnemonic.txt` | Test wallet accounts 0–7, used by `seed.sh`. Account 0 is also the fee recipient and withdrawal address. |
 | `jwt.hex` | Engine API secret (geth ↔ beacon) |
+| `geth-nodekey` | geth's P2P node key (`--nodekey`). `reset.sh` keeps it, so geth's enode (`BOOTNODE_ENODE`, geth-nimbus's static peer) never changes. On first creation it is taken over from an existing `geth-data` volume. |
 | `keys/vc/`, `keys/vc-offline/` | Lighthouse keystores and passwords (62 + 2, disjoint). Moved keys stay here, with `enabled: false`. |
 | `keys/nimbus/` | Nimbus keystores, passwords and slashing DB (owned by `NIMBUS_UID`). `init-keys.sh` refuses a key enabled in both the vc and here. |
 | `jwt-nimbus.hex`, `keymanager-token` | Engine API secret (geth-nimbus ↔ nimbus) and the Nimbus keymanager token |
