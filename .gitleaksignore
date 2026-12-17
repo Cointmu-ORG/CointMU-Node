@@ -1,0 +1,3 @@
+# False positive: the sha256 of Docker's public apt signing key file (mainnet/config/docker.env),
+# flagged as generic-api-key under its first variable name. Not a secret; renamed since.
+0139a94e4370657935f31ae7899b95081d13648e:mainnet/config/docker.env:generic-api-key:9

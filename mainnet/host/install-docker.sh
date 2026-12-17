@@ -32,7 +32,7 @@ for arg in "$@"; do
   esac
 done
 require_root
-require_set DOCKER_VERSION CONTAINERD_VERSION DOCKER_APT_KEY_FINGERPRINT DOCKER_APT_KEY_SHA256
+require_set DOCKER_VERSION CONTAINERD_VERSION DOCKER_APT_GPG_FINGERPRINT DOCKER_APT_GPG_FILE_SHA256
 start_run_log "$MAINNET_LOG_DIR"
 # shellcheck source=/dev/null
 source /etc/os-release
@@ -58,8 +58,8 @@ apt_key() {
   local tmp
   tmp="$(mktemp)"
   curl -fsSL -m 60 -o "$tmp" "$repo/gpg" || die "cannot download Docker's apt key from $repo/gpg"
-  [[ "$(sha256sum < "$tmp" | cut -d' ' -f1)" == "$DOCKER_APT_KEY_SHA256" ]] ||
-    { rm -f "$tmp"; die "Docker's apt key differs from the pinned sha256: check fingerprint $DOCKER_APT_KEY_FINGERPRINT by hand"; }
+  [[ "$(sha256sum < "$tmp" | cut -d' ' -f1)" == "$DOCKER_APT_GPG_FILE_SHA256" ]] ||
+    { rm -f "$tmp"; die "Docker's apt key differs from the pinned sha256: check fingerprint $DOCKER_APT_GPG_FINGERPRINT by hand"; }
   run install -D -m 644 "$tmp" "$KEYRING"
   rm -f "$tmp"
   run sh -c "echo 'deb [arch=$arch signed-by=$KEYRING] $repo $VERSION_CODENAME stable' > $SOURCES"
