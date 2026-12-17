@@ -15,11 +15,29 @@ Rehearsal 2 scripts; where a script already has one, it says so in its header.
 - Idempotent where the plan needs a re-run: a step that is already done is checked, not redone.
 - **Rehearsal-only scripts refuse on any host other than `srv-c`.** `lib.sh`
   `require_rehearsal_host` checks the label, host name and `/etc/machine-id` against `host.env`.
-  It also refuses when `srv-c` could reach 1912 peers: a `bootnode` process runs, a
-  `static-nodes.json` or `trusted-nodes.json` is in a rehearsal datadir, a rehearsal container
-  has bootnode or static-peer flags, or a running rehearsal node has a peer.
+  It also refuses when the rehearsal could reach a peer outside `srv-c`:
+  - a `bootnode` process runs;
+  - a `static-nodes.json` or `trusted-nodes.json` is in a rehearsal datadir;
+  - a rehearsal container has bootnode or static-peer flags, or a beacon boot node that is not a
+    127.0.0.1 multiaddr (ENRs are refused);
+  - a rehearsal execution node has any peer;
+  - a rehearsal beacon node has a peer other than the other rehearsal beacon node on loopback.
 - Tracked files hold no internal addresses. Host-only values go in `config/host.env` and
   `config/deposits.env` (gitignored; copy the `.example` files).
+
+## Host prerequisite: Docker
+
+Every mainnet server needs Docker Engine: `srv-c` before Rehearsal 1, the production servers
+before their own steps. Install it with `host/install-docker.sh` (`--dry-run` first, `--check`
+later). It installs the versions pinned in `config/docker.env` (docker-ce 29.10.2, containerd.io
+2.4.3) from Docker's official apt repository for Ubuntu or Debian, with the apt key checked
+against its pinned sha256, and holds the packages.
+
+It writes `/etc/docker/daemon.json` before the first daemon start: `"bridge": "none"`,
+`"iptables": false`, `"ip6tables": false`. Docker then creates no bridge and changes no firewall
+rule (no `DOCKER` chains, no `FORWARD` policy change), so the host's own rules stay in charge.
+Every container these scripts start uses `--network host` or `--network none`; a test checks
+that. The script refuses when Docker is already there from another source or at another version.
 
 ## Layout
 
@@ -30,8 +48,10 @@ Rehearsal 2 scripts; where a script already has one, it says so in its header.
 | `config/rehearsal.env` | the rehearsal user, dirs and loopback ports |
 | `config/fork-schedule.env` | slot time, fork epochs, rehearsal fork versions; production fork versions stay empty until fixed (R19) |
 | `config/images.env` | pinned images (digests) |
+| `config/docker.env` | pinned Docker Engine version and Docker's apt key |
 | `config/requirements-bls.txt` | hash-pinned `py_ecc` for the BLS check of deposit data |
 | `contracts/` | the canonical deposit contract and the four EIP system-contract deploy transactions, with hashes |
+| `host/install-docker.sh` | the Docker host prerequisite |
 | `host/rehearsal-fw.sh` | iptables/ip6tables isolation of the rehearsal user |
 | `scripts/` | the steps below; `lib.sh` is shared |
 | `scripts/py/` | standard-library helpers (keccak, RLP, deposits, chain config, BeaconState patch, balance sample) |
@@ -45,6 +65,7 @@ those of plan section 5.
 
 | # | Command | Plan | Gate |
 |---|---|---|---|
+| 0 | `host/install-docker.sh` (once, before Dec 22) | — | — |
 | 1 | `scripts/preflight.sh --rehearsal` | 4.1 | — |
 | 2 | `scripts/rehearsal-setup.sh` (images, user and dirs, firewall, stop the production miner, copy, throwaway key, start 1.10.26 on the copy) | 5 setup | — |
 | 3 | `scripts/rehearsal-setup.sh --deployer-tx FILE` (the one signed deployer transfer, R5) | 5 | — |
@@ -57,7 +78,7 @@ those of plan section 5.
 | 10 | `scripts/render-chain-config.sh --rehearsal` | 4.4, 4.6 | G3 |
 | 11 | `scripts/upgrade-el.sh --rehearsal --path direct` | 4.3 | G1, G4, G8 |
 | 12 | `scripts/upgrade-el.sh --rehearsal --path import` | 4.3 | G2 |
-| 13 | `scripts/start.sh --rehearsal` | 4.6 | G3, G5 |
+| 13 | `scripts/start.sh --rehearsal`: two pairs (el117 + bn, el117-b + bn-b) on the two upgraded datadirs; the beacon nodes peer with each other on loopback only | 4.6 | G3, G5 |
 | 14 | `scripts/deploy-system.sh --rehearsal` (after epoch 1, before `E`) | 4.5 | G5 |
 | 15 | `scripts/verify.sh --rehearsal`, again with `--after-e` after epoch `E` | 4.9 | G5 |
 | 16 | `scripts/rehearsal-margin.sh` | 4.6.1 | G11 |
