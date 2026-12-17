@@ -180,6 +180,8 @@ wait_bns_peered() {
 }
 
 # start_vc <set> <index> : keys copied from the root-only dir into the VC's own datadir.
+# Lighthouse v8.3.3 refuses --datadir next to --validators-dir, and --http-address without
+# --unencrypted-http-transport; the VC API listens on its default, 127.0.0.1 (host network).
 start_vc() {
   local set="$1" port=$((R_VC_HTTP_PORT_BASE + $2)) dir="$REHEARSAL_DIR/vc-$1" nodes="$bn_url,$bn2_url"
   (($2 % 2)) && nodes="$bn2_url,$bn_url"
@@ -191,11 +193,11 @@ start_vc() {
   fi
   docker rm "${R_CONTAINER_PREFIX}vc-$set" > /dev/null 2>&1 || true
   r_container "vc-$set" "$LIGHTHOUSE_IMAGE" --stop-timeout "$CL_STOP_TIMEOUT_SECONDS" -v "$dir:/data" -v "$CC_DIR:/cc:ro" -- \
-    lighthouse vc --testnet-dir /cc --datadir /data \
+    lighthouse vc --testnet-dir /cc \
     --validators-dir /data/validators --secrets-dir /data/secrets \
     --beacon-nodes "$nodes" --init-slashing-protection --enable-doppelganger-protection \
     --suggested-fee-recipient "$(throwaway_address)" \
-    --http --http-address 127.0.0.1 --http-port "$port"
+    --http --http-port "$port"
 }
 
 start_vcs() {

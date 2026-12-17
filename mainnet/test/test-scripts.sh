@@ -248,6 +248,14 @@ no_network="$(grep -nE '^[^#]*docker run ' "$mainnet"/scripts/*.sh "$mainnet"/ho
   { echo "FAIL docker run without --network:"; echo "$no_network"; failures=$((failures + 1)); }
 expect "install-docker refuses a bad option" 1 "usage" "$mainnet/host/install-docker.sh" --no-such-option
 
+# ---- Lighthouse v8.3.3 vc flag rules (found by the offline two-beacon-node run) -----------------
+# vc_calls : each `lighthouse vc` call in the scripts, its continuation lines joined into one line.
+vc_calls() { awk '/lighthouse vc /{on=1} on{printf "%s ", $0; if ($0 !~ /\\$/) {print ""; on=0}}' "$mainnet"/scripts/*.sh; }
+bad_vc="$(vc_calls | grep -E -- '--datadir .*--validators-dir|--validators-dir .*--datadir' || true)"
+bad_vc+="$(vc_calls | grep -- '--http-address' | grep -v -- '--unencrypted-http-transport' || true)"
+[[ -n "$(vc_calls)" && -z "$bad_vc" ]] && echo "ok   lighthouse vc calls use flags v8.3.3 accepts" ||
+  { echo "FAIL lighthouse vc flags v8.3.3 refuses (or no vc call found):"; echo "$bad_vc"; failures=$((failures + 1)); }
+
 # ---- every script refuses without its required inputs --------------------------------------------
 for script in deploy-deposit init-validator-keys check-deposit-data verify-deposits freeze readonly-node \
   upgrade-el render-chain-config start deploy-system verify rehearsal-wipe; do
