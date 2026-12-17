@@ -16,3 +16,7 @@ devnet/config/host.env
 /kit.env
 # Generated on the host from the geth node key (devnet/scripts/gen-geth-nimbus-config.sh).
 devnet/config/geth-nimbus.toml
+# Host-specific mainnet settings (see mainnet/config/*.example).
+mainnet/config/host.env
+mainnet/config/deposits.env
+__pycache__/

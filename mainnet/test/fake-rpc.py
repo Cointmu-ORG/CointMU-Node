@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""Fake 1912 JSON-RPC for test-scripts.sh (localhost only, test use).
+
+Usage: fake-rpc.py <scenario.json> <port-file>
+The scenario is read on every request, so a test can change it between runs:
+  {"chain_id": "0x778", "block_number": "0x..", "peer_count": "0x0",
+   "blocks": {"<0x number>": {block}}, "accounts": {"<address lowercase>": {"balance", "nonce", "code"}},
+   "calls": {"<4-byte selector>": "<result>"}, "logs": [log, ...], "txs": {"<hash>": {tx}},
+   "txpool_pending": "0x0", "errors": {"<method>": "<message>"}, "results": {"<method>": <result>},
+   "beacon": {"<GET path with query>": <JSON reply>}}   (beacon API, GET; 404 when absent)
+"""
+import http.server
+import json
+import sys
+from pathlib import Path
+
+SCENARIO, PORT_FILE = Path(sys.argv[1]), Path(sys.argv[2])
+ZERO = "0x0"
+
+
+def block_for(s: dict, tag: str):
+    if tag == "latest":
+        tag = s.get("block_number", ZERO)
+    return s.get("blocks", {}).get(tag)
+
+
+def answer(s: dict, method: str, params: list):
+    if method in s.get("results", {}):
+        return s["results"][method]
+
+    def account() -> dict:
+        return s.get("accounts", {}).get(params[0].lower(), {})
+
+    table = {
+        "eth_chainId": lambda: s.get("chain_id", "0x778"),
+        "eth_blockNumber": lambda: s.get("block_number", ZERO),
+        "net_peerCount": lambda: s.get("peer_count", ZERO),
+        "eth_getBlockByNumber": lambda: block_for(s, params[0]),
+        "eth_getBalance": lambda: account().get("balance", ZERO),
+        "eth_getTransactionCount": lambda: account().get("nonce", ZERO),
+        "eth_getCode": lambda: account().get("code", "0x"),
+        "eth_call": lambda: s.get("calls", {})[params[0]["data"][:10]],
+        "eth_getTransactionByHash": lambda: s.get("txs", {}).get(params[0]),
+        "txpool_status": lambda: {"pending": s.get("txpool_pending", ZERO), "queued": ZERO},
+        "eth_getLogs": lambda: [
+            log for log in s.get("logs", [])
+            if int(params[0]["fromBlock"], 16) <= int(log["blockNumber"], 16) <= int(params[0]["toBlock"], 16)
+        ],
+    }
+    if method not in table:
+        raise KeyError(method)
+    return table[method]()
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_POST(self) -> None:
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        scenario = json.loads(SCENARIO.read_text())
+        reply = {"jsonrpc": "2.0", "id": request["id"]}
+        if request["method"] in scenario.get("errors", {}):
+            reply["error"] = {"code": -32000, "message": scenario["errors"][request["method"]]}
+        else:
+            try:
+                reply["result"] = answer(scenario, request["method"], request["params"])
+            except KeyError as missing:
+                reply["error"] = {"code": -32601, "message": f"fake: no answer for {missing}"}
+        out = json.dumps(reply).encode()
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(out)
+
+    def do_GET(self) -> None:
+        reply = json.loads(SCENARIO.read_text()).get("beacon", {}).get(self.path)
+        self.send_response(200 if reply is not None else 404)
+        self.end_headers()
+        if reply is not None:
+            self.wfile.write(json.dumps(reply).encode())
+
+    def log_message(self, *args: object) -> None:
+        pass
+
+
+if __name__ == "__main__":
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    PORT_FILE.write_text(str(server.server_port))
+    server.serve_forever()

@@ -61,6 +61,22 @@ jobs:
       - name: Keyless-sender guard against a fake RPC (localhost only)
         run: mainnet/guard/test/test-guard-keyless.sh
 
+  mainnet-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Python tooling unit tests (standard library only)
+        run: python3 -I mainnet/test/test_py.py
+
+      - name: Mainnet scripts against a fake RPC and stub docker (localhost only)
+        run: mainnet/test/test-scripts.sh
+
   gitleaks:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
