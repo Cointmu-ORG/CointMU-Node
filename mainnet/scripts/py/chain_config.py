@@ -62,6 +62,9 @@ def render_genesis(base: dict, blob_template: dict, freeze: dict, genesis_time: 
         raise SystemExit("E must be after epoch 1 (Shanghai/Capella)")
     out["config"].update({
         "terminalTotalDifficulty": int(freeze["total_difficulty"]),
+        # geth 1.17 decides "post-merge" by TTD == 0, this block or Shanghai, not by total
+        # difficulty: without it, blocks before Shanghai are built as PoW and every one is invalid.
+        "mergeNetsplitBlock": int(freeze["block"]) + 1,
         "shanghaiTime": time_1,
         "cancunTime": time_e, "pragueTime": time_e, "osakaTime": time_e,
         "bpo1Time": time_e, "bpo2Time": time_e,

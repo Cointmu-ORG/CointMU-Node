@@ -19,7 +19,6 @@ source "$(dirname "$0")/lib.sh"
 readonly STATE_FILE="$REHEARSAL_DIR/state/deposit-contract.env"
 readonly RECEIPT_TIMEOUT_SECONDS=3600
 # geth 1.10.26 mines only tips >= 1 gwei by default (--miner.gasprice).
-readonly TIP=(--priority-gas-price 2gwei)
 
 mode="" address="" block="" rpc_url="" out=""
 while [[ $# -gt 0 ]]; do
@@ -61,7 +60,7 @@ deploy_rehearsal() {
     return
   fi
   ((DRY_RUN)) && { log "DRY-RUN: throwaway key deploys the pinned creation code on the copy ($url)"; return; }
-  receipt="$(cast_run send "${TIP[@]}" --rpc-url "$url" --mnemonic /secrets/throwaway-mnemonic.txt \
+  receipt="$(cast_send --rpc-url "$url" --mnemonic /secrets/throwaway-mnemonic.txt \
     --mnemonic-index 0 --timeout "$RECEIPT_TIMEOUT_SECONDS" --json \
     --create "$(pinned "$DEPOSIT_CONTRACT_FILE" bytecode)")"
   [[ "$(json_get status <<< "$receipt")" == 0x1 ]] || die "deposit contract creation reverted"

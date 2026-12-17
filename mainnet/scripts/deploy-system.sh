@@ -18,7 +18,6 @@ readonly SENDER_FUNDING_WEI=250000000000000000
 readonly SECONDS_PER_EPOCH=$((SLOT_DURATION_MS / 1000 * SLOTS_PER_EPOCH))
 readonly MINE_WAIT_SECONDS=600
 readonly POLL_SECONDS=6
-readonly TIP=(--priority-gas-price 1gwei)
 
 for arg in "$@"; do
   case "$arg" in
@@ -68,7 +67,7 @@ deploy_one() {
   if ((DRY_RUN)); then log "DRY-RUN: fund $sender with 0.25 CMU (has $balance wei), submit $eip deploy"; return; fi
   if [[ "$balance" != "$SENDER_FUNDING_WEI" ]]; then
     [[ "$balance" == 0 ]] || die "$eip sender holds $balance wei, neither 0 nor 0.25 CMU: check by hand"
-    cast_run send "${TIP[@]}" --rpc-url "$url" --mnemonic /secrets/throwaway-mnemonic.txt --mnemonic-index 0 \
+    cast_send --rpc-url "$url" --mnemonic /secrets/throwaway-mnemonic.txt --mnemonic-index 0 \
       --value "$SENDER_FUNDING_WEI" "$sender" > /dev/null
   fi
   hash="$(rpc "$url" eth_sendRawTransaction "[\"$raw\"]")" || die "$eip deploy transaction refused"

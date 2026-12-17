@@ -89,6 +89,8 @@ take_copy() {
   ((DRY_RUN)) && { log "DRY-RUN: soft-stop $PROD_NODE_APP, rsync $src/geth/chaindata, start it again"; return; }
   as_prod "cd '$PROD_DIR' && ./soft-shutdown.sh '$PROD_NODE_APP'" || { restart_prod_node; die "soft stop not clean; copy not taken"; }
   trap 'restart_prod_node' EXIT
+  # rsync creates only the last directory of the target.
+  install -d -m 750 "$COPY_DIR/geth"
   rsync -a --delete --exclude LOCK "$src/geth/chaindata/" "$COPY_DIR/geth/chaindata/"
   restart_prod_node
   trap - EXIT
