@@ -140,9 +140,16 @@ services:
       # On 2026-12-15 geth rewound after an unclean stop (path scheme keeps recent state in memory)
       # and the pruned payloads were the last copy of the lost blocks.
       - --prune-payloads=false
-      # No boot nodes (none in testnet-dir), no UPnP, fixed ENR. The engine network has no route
-      # out, so the only possible peer is the nimbus service, which dials in.
-      - --target-peers=4
+      # No boot nodes (none in testnet-dir), no UPnP, fixed ENR advertising HOST_IP and the published
+      # P2P port. Peers: the nimbus service (dials in over engine) and outside full nodes (over edge).
+      # Outside Nimbus nodes need this peer to sync: it custodies every column since genesis, while
+      # the devnet Nimbus custodies 8 groups and only from the slot its validators joined
+      # (earliest_available_slot), so its column sidecars alone cannot serve a range sync.
+      # QUIC off: its port is not published.
+      - --port=${LIGHTHOUSE_P2P_PORT}
+      - --enr-address=${HOST_IP}
+      - --disable-quic
+      - --target-peers=${LIGHTHOUSE_TARGET_PEERS}
       - --disable-upnp
       - --disable-enr-auto-update
       - --disable-packet-filter
@@ -163,6 +170,11 @@ services:
       engine:
         # Fixed: nimbus dials this address as its direct peer.
         ipv4_address: 172.30.19.251
+      # Carries the published P2P port (engine is internal and cannot publish).
+      edge: {}
+    ports:
+      - ${HOST_IP}:${LIGHTHOUSE_P2P_PORT}:${LIGHTHOUSE_P2P_PORT}/tcp
+      - ${HOST_IP}:${LIGHTHOUSE_P2P_PORT}:${LIGHTHOUSE_P2P_PORT}/udp
     mem_limit: 2g
     cpus: 1.0
 
@@ -243,6 +255,7 @@ services:
     environment:
       NIMBUS_UID: ${NIMBUS_UID}
       LIGHTHOUSE_IP: 172.30.19.251
+      LIGHTHOUSE_P2P_PORT: ${LIGHTHOUSE_P2P_PORT}
     depends_on:
       beacon:
         condition: service_started
@@ -321,7 +334,7 @@ networks:
     ipam:
       config:
         - subnet: 172.30.19.0/24
-  # Carries only the published ports: geth RPC and P2P, Nimbus P2P, the beacon proxy.
+  # Carries only the published ports: geth RPC and P2P, Nimbus and Lighthouse P2P, the beacon proxy.
   edge:
     ipam:
       config:
