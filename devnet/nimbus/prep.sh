@@ -12,7 +12,7 @@ if [ -z "$peer_id" ] || [ -z "$root" ] || [ -z "$slot" ]; then
   echo "nimbus-prep: Lighthouse identity or finalized root unavailable" >&2
   exit 1
 fi
-echo "/ip4/$LIGHTHOUSE_IP/tcp/9000/p2p/$peer_id" > /data/direct-peer
+echo "/ip4/$LIGHTHOUSE_IP/tcp/$LIGHTHOUSE_P2P_PORT/p2p/$peer_id" > /data/direct-peer
 # In the first sync committee period (256 epochs x 32 slots, about 13.6 h at 6 s slots) Nimbus's
 # light client check refused every root offered (2026-12-16: the genesis root and the epoch 2
 # finalized root both gave "process_light_client_update failed error=Invalid"). Then start.sh

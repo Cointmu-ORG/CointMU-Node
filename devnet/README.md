@@ -89,7 +89,7 @@ rsync -a --delete --exclude contracts/out --exclude contracts/cache --exclude co
 | `scripts/move-validators.sh <index>…` | Moves validators from the Lighthouse vc to Nimbus. Stops the vc first, disables the keys there, exports their EIP-3076 history, and starts the vc again. Then it waits until the keys show **no liveness for the 2 epochs after the stop**, and only then imports keys and history into Nimbus and starts it. Rollback is by hand (script header). |
 | `scripts/check-interop.sh [index…]` | Lighthouse vs Nimbus: Nimbus running and not exited 129, heads ≤ 1 slot apart, same finalized checkpoint, finality lag ≤ 3 epochs, the given validators (default 56 57) live, geth-nimbus ≤ 2 blocks behind geth, free disk (warns < 5 GB). |
 | `scripts/export-chain-config.sh <dir>` | Writes config.yaml, genesis.ssz, genesis.json and empty boot files from the live genesis, and prints their sha256 and the app's chainParams. |
-| `scripts/p2p-ids.sh` | Prints `BOOTNODE_ENODE` (geth's enode) and `BOOTNODE_ENR` (Nimbus's ENR), both advertising `HOST_IP`, for the CointMU App's full mode. They name the host address: copy them only into the private devnet docs, the app's QA env file and its repository variables, never into a tracked file. |
+| `scripts/p2p-ids.sh` | Prints `BOOTNODE_ENODE` (geth's enode) and `BOOTNODE_ENR` (the ENRs of Nimbus and the Lighthouse beacon, comma separated), all checked to advertise `HOST_IP` and the published port, for the CointMU App's full mode. They name the host address: copy them only into the private devnet docs, the app's QA env file and its repository variables, never into a tracked file. |
 | `scripts/doppelganger-test.sh` | **Do not run on this devnet** (maintainer decision, 2026-12-09). Starts keys on Nimbus that the vc still runs. In run 3, Nimbus did not detect the duplicate and proposed a block (see "Known behaviour"). |
 | `scripts/offline.sh <minutes>` | Stops `vc-offline` (validators 58–59) for that long, so they miss attestations and proposals, then starts it again. To run it detached: `systemd-run --unit cointmu-devnet-offline --collect /opt/cointmu-devnet/scripts/offline.sh 10`. |
 
@@ -125,6 +125,7 @@ install -m 644 host/cointmu-devnet-alert.cron /etc/cron.d/cointmu-devnet-alert
 | `keys/vc/`, `keys/vc-offline/` | Lighthouse keystores and passwords (62 + 2, disjoint). Moved keys stay here, with `enabled: false`. |
 | `keys/nimbus/` | Nimbus keystores, passwords and slashing DB (owned by `NIMBUS_UID`). `init-keys.sh` refuses a key enabled in both the vc and here. |
 | `nimbus-net/` | Nimbus's P2P network key (`network_key.json`, owned by `NIMBUS_UID`), written by Nimbus on its first start. `reset.sh` keeps it, so the peer ID and ENR (`BOOTNODE_ENR`) never change. Locked with Nimbus's built-in insecure password (`--insecure-netkey-password`, the only non-interactive option): only the file permissions protect it. |
+| `lighthouse-net/` | The Lighthouse beacon's network dir (`--network-dir`): its P2P key `key`, plus `enr.dat` and `metadata`, which Lighthouse writes. `init-secrets.sh` takes the key over from an existing `beacon-data` volume (no volume: Lighthouse writes a new key on its first start), and `reset.sh` keeps it, so the peer ID and ENR (in `BOOTNODE_ENR`) never change. |
 | `jwt-nimbus.hex`, `keymanager-token` | Engine API secret (geth-nimbus ↔ nimbus) and the Nimbus keymanager token |
 | `tls/` | `key.pem`, `spare-key.pem`, `cert.pem` and `pins.txt` (SPKI pins of both keys) for the TLS fronts |
 | `moves/<time>/` | Per move: the vc definitions before the move and the exported interchange |
@@ -141,21 +142,25 @@ To import a test account into a wallet, read it on the host:
 
 - Published, IPv4 only: `HOST_IP:RPC_PORT` (geth), `HOST_IP:BEACON_PORT` (beacon proxy), the TLS
   fronts `TLS_RPC_PORT`/`TLS_BEACON_PORT` and the second gateway's
-  `NIMBUS_TLS_RPC_PORT`/`NIMBUS_TLS_BEACON_PORT` (all on the beacon proxy), and the P2P ports `GETH_P2P_PORT` (geth)
-  and `NIMBUS_P2P_PORT` (Nimbus), TCP and UDP, for outside full nodes (the CointMU App's full mode).
-  The Engine API (8551), the beacons' own 5052, the Nimbus keymanager (5053), the Lighthouse P2P
-  port and the validator client API are not published. The Lighthouse validator clients run
-  without `--http`.
+  `NIMBUS_TLS_RPC_PORT`/`NIMBUS_TLS_BEACON_PORT` (all on the beacon proxy), and the P2P ports `GETH_P2P_PORT` (geth),
+  `NIMBUS_P2P_PORT` (Nimbus) and `LIGHTHOUSE_P2P_PORT` (Lighthouse beacon, QUIC off), TCP and UDP,
+  for outside full nodes (the CointMU App's full mode).
+  The Engine API (8551), the beacons' own 5052, the Nimbus keymanager (5053) and the validator
+  client API are not published. The Lighthouse validator clients run without `--http`.
 - geth runs with discovery on and no bootnodes, so outside full nodes can use it as their bootnode.
   Its enode advertises `HOST_IP` (`--nat=extip`), and `--netrestrict` limits its peers to the
   `engine` network and `P2P_ALLOWED_SOURCES`. geth-nimbus keeps `--nodiscover` and peers only with
-  geth (static peer). Nimbus peers with the Lighthouse beacon (`--direct-peer`) and, with discv5
-  on and its ENR advertising `HOST_IP`, with outside full nodes. Neither beacon has a boot ENR.
-  The Lighthouse beacon and geth-nimbus sit only on the `engine` network, which is `internal` (no
-  route out); geth and Nimbus also sit on `edge`, which carries the published ports.
+  geth (static peer). Nimbus peers with the Lighthouse beacon (`--direct-peer`). Both beacons run
+  discv5 with an ENR advertising `HOST_IP` and peer with outside full nodes; neither has a boot ENR,
+  so outside nodes get both ENRs (`BOOTNODE_ENR`). An outside Nimbus needs the Lighthouse peer to
+  range-sync: Lighthouse custodies every data column since genesis, while the devnet Nimbus
+  custodies 8 groups only from the slot its validators joined (its `earliest_available_slot`), and
+  an outside Nimbus drops a peer that cannot serve the column sidecars it asks for.
+  geth-nimbus sits only on the `engine` network, which is `internal` (no route out); geth and both
+  beacons also sit on `edge`, which carries the published ports.
 - Docker-published ports **skip ufw**, so the LAN limit lives in `DOCKER-USER` (`host/devnet-fw.sh`).
   New TCP connections to the four API ports jump to chain `CMU-DEVNET`, and new TCP and UDP
-  traffic to the two P2P ports jumps to chain `CMU-DEVNET-P2P`. Each chain:
+  traffic to the three P2P ports jumps to chain `CMU-DEVNET-P2P`. Each chain:
   1. drops source `GATEWAY_IP` (see below),
   2. allows its ranges (`ALLOWED_SOURCES`, or `P2P_ALLOWED_SOURCES` for P2P),
   3. drops everything else.
@@ -204,6 +209,11 @@ bounded, so the beacon volume grows only with the chain (≈ 26 MiB/day measured
   two consensus nodes, the duplicate's attestations never reached Nimbus's subnets. Never run a
   key in two places; `move-validators.sh` stops the vc and checks liveness first.
 - **Graft warnings.** Nimbus logs "direct peer attempted to graft us"; this is harmless.
+- **No Lighthouse light-client bootstrap for sync committee period 1.** At genesis the current and
+  next sync committees are equal, and Lighthouse 8.3.3 skips storing a committee equal to the
+  last one it wrote, so it never stores period 1 (epochs 256-511, about 13.6 h to 27.3 h after
+  genesis). A bootstrap for a root in that period gets 404 `Sync committee for period 1 not found`
+  for the life of the chain; Nimbus (the second gateway) serves it. Later periods are stored.
 
 ## Not here yet (next steps)
 
