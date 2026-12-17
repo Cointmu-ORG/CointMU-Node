@@ -263,6 +263,83 @@ bad_vc+="$(vc_calls | grep -- '--http-address' | grep -v -- '--unencrypted-http-
 [[ -n "$(vc_calls)" && -z "$bad_vc" ]] && echo "ok   lighthouse vc calls use flags v8.3.3 accepts" ||
   { echo "FAIL lighthouse vc flags v8.3.3 refuses (or no vc call found):"; echo "$bad_vc"; failures=$((failures + 1)); }
 
+# ---- preflight.sh: NTP in a container, UPS over the network or the Rehearsal 1 override ----------
+# Stubs only for these runs (pf-bin first in PATH): timedatectl, chronyc (no chronyd answers),
+# systemd-detect-virt, upsc (answers for ups@pve-test only) and date (+%F from ntp/today if set).
+mkdir -p "$work/pf-bin" "$work/docker/ntp" "$work/prod/node-data"
+real_date="$(command -v date)"
+cat > "$work/pf-bin/timedatectl" << 'EOF'
+#!/usr/bin/env bash
+d="$STUB_DIR/ntp"
+case "$*" in
+  "show -p NTPSynchronized --value") cat "$d/synced" 2> /dev/null || echo no ;;
+  timesync-status) [[ -s "$d/timesync" ]] && cat "$d/timesync" ;;
+esac
+EOF
+printf '#!/usr/bin/env bash\nexit 1\n' > "$work/pf-bin/chronyc"
+printf '#!/usr/bin/env bash\n[[ -e "$STUB_DIR/ntp/container" ]]\n' > "$work/pf-bin/systemd-detect-virt"
+printf '#!/usr/bin/env bash\n[[ "$1" == ups@pve-test && -s "$STUB_DIR/ups" ]] && cat "$STUB_DIR/ups"\n' > "$work/pf-bin/upsc"
+printf '#!/usr/bin/env bash\nif [[ "$*" == "-u +%%F" && -s "$STUB_DIR/ntp/today" ]]; then cat "$STUB_DIR/ntp/today"; else exec %s "$@"; fi\n' \
+  "$real_date" > "$work/pf-bin/date"
+chmod +x "$work/pf-bin/"*
+# pf_env <label> [extra host.env line] : host.env with the production layout preflight needs.
+pf_env() {
+  host_env "$1"
+  cat >> "$work/config/host.env" << EOF
+PROD_USER=cmu-test-nobody
+PROD_DIR=$work/prod
+PROD_NODE_APP=cointmu-node
+PROD_NODE_DATADIR=node-data
+PROD_GETH_BIN=/bin/false
+UPS_NAME=ups@pve-test
+GUEST_SHUTDOWN_TIMEOUT_S=240
+CLEAN_STOP_S=120
+${2:-}
+EOF
+}
+# Other checks (geth, PM2, firewall, guard) fail in this sandbox, so preflight exits 1; each case
+# looks for its own line.
+pf() { PATH="$work/pf-bin:$PATH" "$mainnet/scripts/preflight.sh"; }
+ntp="$work/docker/ntp"
+now_utc() { "$real_date" -u -d "${1:-now}" +%FT%TZ; }
+
+pf_env srv-a; echo yes > "$ntp/synced"; echo '       Offset: -25.926ms' > "$ntp/timesync"
+expect "preflight: NTP offset from timesyncd on a VM" 1 "OK +NTP synchronized, offset -0.025926s" pf
+rm "$ntp/timesync"
+expect "preflight: a VM without chronyc or timesyncd fails NTP" 1 "FAIL NTP offset unknown" pf
+touch "$ntp/container"
+expect "preflight: a container without HOST_NTP fails with how to set it" 1 "FAIL NTP: container without its own clock source; set HOST_NTP" pf
+pf_env srv-b "HOST_NTP=\"yes 0.000377 $(now_utc)\""
+expect "preflight: a container takes the Proxmox host's NTP state" 1 "OK +NTP: container on the Proxmox host's clock, synchronized, offset 0.000377s" pf
+pf_env srv-b "HOST_NTP=\"yes 0.000377 $(now_utc '-2 days')\""
+expect "preflight: a stale HOST_NTP fails" 1 "FAIL NTP: HOST_NTP was read at .*not within the last 24 h" pf
+pf_env srv-b "HOST_NTP=\"no 0.000377 $(now_utc)\""
+expect "preflight: an unsynchronized Proxmox host fails" 1 "FAIL NTP: the Proxmox host is not synchronized" pf
+pf_env srv-b "HOST_NTP=\"yes 0.5 $(now_utc)\""
+expect "preflight: a large host offset fails" 1 "FAIL NTP: the Proxmox host's offset '0.5' s is not within" pf
+pf_env srv-b "HOST_NTP=\"yes abc $(now_utc)\""
+expect "preflight: a non-numeric host offset fails" 1 "FAIL NTP: the Proxmox host's offset 'abc'" pf
+rm "$ntp/container"
+
+pf_env srv-a; echo OL > "$work/docker/ups"
+expect "preflight: UPS on line over the network" 1 "OK +UPS ups@pve-test on line \(OL\)" pf
+echo "OB DISCHRG" > "$work/docker/ups"
+expect "preflight: UPS on battery fails" 1 "FAIL UPS: upsc 'ups@pve-test' gives 'OB DISCHRG'" pf
+echo 2026-12-22 > "$ntp/today"
+pf_env srv-c 'UPS_OVERRIDE="R1: no NUT on the host yet"'
+expect "preflight: UPS_OVERRIDE warns for Rehearsal 1 on srv-c" 1 "WARN UPS NOT CHECKED: UPS_OVERRIDE='R1: no NUT on the host yet'" pf
+echo 2027-01-02 > "$ntp/today"
+expect "preflight: UPS_OVERRIDE is refused after Rehearsal 1 (R2, migration)" 1 "FAIL UPS_OVERRIDE is set, but it is allowed only for Rehearsal 1" pf
+echo 2026-12-22 > "$ntp/today"
+pf_env srv-a 'UPS_OVERRIDE="no NUT yet"'
+expect "preflight: UPS_OVERRIDE is refused on another server" 1 "FAIL UPS_OVERRIDE is set" pf
+rm "$ntp/today"
+if ! PATH="${PATH#"$work/bin:"}" command -v upsc > /dev/null; then
+  rm "$work/pf-bin/upsc"; pf_env srv-a
+  expect "preflight: a guest without the NUT client fails with the package to install" 1 "FAIL UPS: upsc missing: install the NUT client only" pf
+fi
+host_env
+
 # ---- every script refuses without its required inputs --------------------------------------------
 for script in deploy-deposit init-validator-keys check-deposit-data verify-deposits freeze readonly-node \
   upgrade-el render-chain-config start deploy-system verify rehearsal-wipe; do
