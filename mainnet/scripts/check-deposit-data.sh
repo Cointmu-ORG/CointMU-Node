@@ -54,7 +54,7 @@ check_in_container() {
     names+=("/in/$i.json")
     i=$((i + 1))
   done
-  docker run --rm -v "$PY_DIR:/py:ro" -v "$CONFIG_DIR/requirements-bls.txt:/req.txt:ro" "${mounts[@]}" \
+  docker run --rm --network host -v "$PY_DIR:/py:ro" -v "$CONFIG_DIR/requirements-bls.txt:/req.txt:ro" "${mounts[@]}" \
     "$BLS_PYTHON_IMAGE" sh -c 'pip install -q --disable-pip-version-check --root-user-action=ignore \
       --no-deps --require-hashes -r /req.txt && exec python -I /py/deposits.py check "$@"' check \
     --fork-version "$fork_version" --withdrawal-address "$WITHDRAWAL_ADDRESS" --per-file "$per_file" "${names[@]}"
