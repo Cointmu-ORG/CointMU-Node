@@ -16,7 +16,8 @@ source "$(dirname "$0")/../scripts/lib.sh"
 
 readonly CHAIN=CMU-DEVNET
 readonly P2P_CHAIN=CMU-DEVNET-P2P
-readonly PORTS=("$RPC_PORT" "$BEACON_PORT" "$TLS_RPC_PORT" "$TLS_BEACON_PORT")
+readonly PORTS=("$RPC_PORT" "$BEACON_PORT" "$TLS_RPC_PORT" "$TLS_BEACON_PORT"
+  "$NIMBUS_TLS_RPC_PORT" "$NIMBUS_TLS_BEACON_PORT")
 readonly P2P_PORTS=("$GETH_P2P_PORT" "$NIMBUS_P2P_PORT")
 readonly P2P_PROTOCOLS=(tcp udp)
 readonly IPV4_RE='^([0-9]{1,3}\.){3}[0-9]{1,3}$'

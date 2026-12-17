@@ -15,6 +15,7 @@ networks, volumes and resource limits. `HOST_IP`, `RPC_PORT` and `BEACON_PORT` b
 | Execution RPC (HTTP + WS) | `http://HOST_IP:RPC_PORT`, `ws://HOST_IP:RPC_PORT`. Namespaces `eth,net,web3` only |
 | Beacon REST API (read-only) | `http://HOST_IP:BEACON_PORT` |
 | Same over TLS (self-signed, SPKI pin) | RPC `https://HOST_IP:TLS_RPC_PORT` (HTTP POST only), beacon `https://HOST_IP:TLS_BEACON_PORT` |
+| Second gateway, TLS (same certificate and pin) | geth-nimbus RPC `https://HOST_IP:NIMBUS_TLS_RPC_PORT` (HTTP POST only, `eth,net,web3`), Nimbus beacon `https://HOST_IP:NIMBUS_TLS_BEACON_PORT` (same read-only allowlist, `/nimbus/` denied). Both rate-limited (20 req/s per client, bursts of 100, then 429) |
 | Consensus clients | Lighthouse (beacon + 2 VCs) and Nimbus (beacon + in-process validators 56–57), each with its own geth |
 
 Versions and digests: [versions.md](versions.md). Design and plan:
@@ -31,7 +32,8 @@ config/values.env     genesis-generator overrides (chain ID, forks, slot time, v
 config/mnemonics.yaml validator ranges and withdrawal credential types
 config/geth-nimbus.toml static peer of the second geth (the first geth); untracked, written by
                       scripts/gen-geth-nimbus-config.sh from geth's node key
-nginx/                read-only beacon proxy (full allowlist in the config header) + TLS fronts
+nginx/                read-only beacon proxy (full allowlist in the config header) + TLS fronts,
+                      and the second gateway (nimbus-gateway.conf)
 nimbus/               nimbus-prep (direct peer, trusted root) and start scripts
 host/                 DOCKER-USER firewall script + systemd unit
 scripts/              up, down, status, logs, reset, seed, offline, move, interop checks (+ helpers)
@@ -53,6 +55,7 @@ chmod 600 /opt/cointmu-devnet/config/host.env
 |---|---|
 | `HOST_IP` | LAN IPv4 address the published ports bind to |
 | `RPC_PORT`, `BEACON_PORT` | Published ports for geth RPC and the beacon proxy |
+| `NIMBUS_TLS_RPC_PORT`, `NIMBUS_TLS_BEACON_PORT` | Published TLS ports of the second gateway (geth-nimbus RPC, Nimbus beacon), firewalled like the other API ports |
 | `RPC_VHOSTS` | geth `--http.vhosts`: the host address and `localhost` |
 | `GATEWAY_IP` | LAN gateway, dropped by the firewall (see [Network exposure](#network-exposure)) |
 | `ALLOWED_SOURCES` | IPv4 ranges (space separated) allowed to reach the published API ports |
@@ -121,6 +124,7 @@ install -m 644 host/cointmu-devnet-alert.cron /etc/cron.d/cointmu-devnet-alert
 | `geth-nodekey` | geth's P2P node key (`--nodekey`). `reset.sh` keeps it, so geth's enode (`BOOTNODE_ENODE`, geth-nimbus's static peer) never changes. On first creation it is taken over from an existing `geth-data` volume. |
 | `keys/vc/`, `keys/vc-offline/` | Lighthouse keystores and passwords (62 + 2, disjoint). Moved keys stay here, with `enabled: false`. |
 | `keys/nimbus/` | Nimbus keystores, passwords and slashing DB (owned by `NIMBUS_UID`). `init-keys.sh` refuses a key enabled in both the vc and here. |
+| `nimbus-net/` | Nimbus's P2P network key (`network_key.json`, owned by `NIMBUS_UID`), written by Nimbus on its first start. `reset.sh` keeps it, so the peer ID and ENR (`BOOTNODE_ENR`) never change. Locked with Nimbus's built-in insecure password (`--insecure-netkey-password`, the only non-interactive option): only the file permissions protect it. |
 | `jwt-nimbus.hex`, `keymanager-token` | Engine API secret (geth-nimbus ↔ nimbus) and the Nimbus keymanager token |
 | `tls/` | `key.pem`, `spare-key.pem`, `cert.pem` and `pins.txt` (SPKI pins of both keys) for the TLS fronts |
 | `moves/<time>/` | Per move: the vc definitions before the move and the exported interchange |
@@ -136,7 +140,8 @@ To import a test account into a wallet, read it on the host:
 ## Network exposure
 
 - Published, IPv4 only: `HOST_IP:RPC_PORT` (geth), `HOST_IP:BEACON_PORT` (beacon proxy), the TLS
-  fronts `TLS_RPC_PORT`/`TLS_BEACON_PORT` (beacon proxy), and the P2P ports `GETH_P2P_PORT` (geth)
+  fronts `TLS_RPC_PORT`/`TLS_BEACON_PORT` and the second gateway's
+  `NIMBUS_TLS_RPC_PORT`/`NIMBUS_TLS_BEACON_PORT` (all on the beacon proxy), and the P2P ports `GETH_P2P_PORT` (geth)
   and `NIMBUS_P2P_PORT` (Nimbus), TCP and UDP, for outside full nodes (the CointMU App's full mode).
   The Engine API (8551), the beacons' own 5052, the Nimbus keymanager (5053), the Lighthouse P2P
   port and the validator client API are not published. The Lighthouse validator clients run

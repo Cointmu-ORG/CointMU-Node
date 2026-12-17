@@ -214,6 +214,13 @@ services:
       - --nodiscover
       - --maxpeers=2
       - --netrestrict=172.30.19.0/24
+      # RPC for the second gateway (nginx/nimbus-gateway.conf). Same namespaces as geth; only on
+      # the internal engine network, never published.
+      - --http
+      - --http.addr=0.0.0.0
+      - --http.port=8545
+      - --http.api=eth,net,web3
+      - --http.vhosts=localhost
       - --authrpc.addr=0.0.0.0
       - --authrpc.port=8551
       - --authrpc.vhosts=geth-nimbus
@@ -265,6 +272,8 @@ services:
       - ${SECRETS_DIR}/keys/nimbus:/keys
       - ${SECRETS_DIR}/jwt-nimbus.hex:/secrets/jwt.hex:ro
       - ${SECRETS_DIR}/keymanager-token:/secrets/keymanager-token:ro
+      # Writable: nimbus creates its network key here on the first start (start.sh).
+      - ${SECRETS_DIR}/nimbus-net:/netkey
     # Read by start.sh: the ENR advertises HOST_IP and the published P2P port.
     environment:
       HOST_IP: ${HOST_IP}
@@ -298,6 +307,9 @@ services:
       - ${HOST_IP}:${BEACON_PORT}:8080
       - ${HOST_IP}:${TLS_BEACON_PORT}:8443
       - ${HOST_IP}:${TLS_RPC_PORT}:8444
+      # Second gateway (geth-nimbus + Nimbus): nginx/nimbus-gateway.conf.
+      - ${HOST_IP}:${NIMBUS_TLS_RPC_PORT}:8445
+      - ${HOST_IP}:${NIMBUS_TLS_BEACON_PORT}:8446
     mem_limit: 64m
     cpus: 0.25
 

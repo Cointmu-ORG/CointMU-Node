@@ -2,8 +2,8 @@
 # Wipes the chain and starts over with a fresh genesis. Removes ONLY the volumes declared in
 # compose.yaml (cointmu-devnet_*). The slashing-protection DBs of the two VCs and nimbus move to
 # SECRETS_DIR/backup/reset-<time>/.
-# Secrets (mnemonics, jwt, geth's node key, keystores) are kept, so addresses and geth's enode
-# stay the same across resets.
+# Secrets (mnemonics, jwt, geth's node key, nimbus's network key, keystores) are kept, so
+# addresses, geth's enode and nimbus's ENR stay the same across resets.
 # Usage: reset.sh [--yes]
 set -euo pipefail
 source "$(dirname "$0")/lib.sh"
