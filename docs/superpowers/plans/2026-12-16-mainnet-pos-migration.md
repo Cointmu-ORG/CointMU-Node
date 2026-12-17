@@ -1,8 +1,8 @@
 # Chain 1912: in-place PoW to PoS migration and rehearsals (plan)
 
-Status: **PLAN, revision 3 (maintainer answers of Dec 16 applied).** Nothing in this document has
-been run. No server was accessed to write it, no transaction was sent, and the devnet was not
-touched. Scripts are written Dec 19–21 from the reviewed version of this plan. The keyless-sender
+Status: **PLAN, revision 5 (current state checked and Q-S1…Q-S8 answered, Dec 17).** Section 2
+comes from read-only SSH checks on Dec 17 (no restart, no PM2 or config change, no transaction).
+Nothing else in this document has been run, and the devnet was not touched. The keyless-sender
 guard is in its own PR (#9) so it can be installed now.
 
 ## 0. Summary
@@ -45,7 +45,7 @@ server numbers. The plan and scripts use labels:
 | Label | Role today (1912 PoW) | Role after migration |
 |---|---|---|
 | `srv-a` | bootnode + miner (two geth processes) | validating server, 21 genesis validators |
-| `srv-b` | miner, serves P2P and RPC (one geth process) | validating server, 21 genesis validators |
+| `srv-b` | node + miner (two geth processes), serves P2P and RPC | validating server, 21 genesis validators |
 | `srv-c` | node + miner (two geth processes); rehearsal host until R2 | validating server after its rehearsal wipe, 21 genesis validators |
 
 No new server is needed before the relaunch. Later servers join through normal deposits.
@@ -57,48 +57,157 @@ The CI `hygiene` job keeps rejecting private IPv4 in tracked files.
 
 ## 2. Current state (item 1)
 
-Source: the kit README (roles, ports, PM2) and the maintainers' ops notes from Oct–Nov 2026. The
-ops notes are not in this repo. **The maintainers confirm or correct this table in the PR
-(Q-S1…Q-S8).**
+Checked on **Dec 17, about 15:15 UTC**, with read-only commands over SSH on `srv-a`, `srv-b`,
+`srv-c`, their Proxmox hosts and the telemetry VM (maintainer approval of Dec 17): process lists,
+config files, `df`, `du`, `free`, `timedatectl`, Proxmox guest configs, and `eth_*` reads on each
+node's loopback RPC. Nothing was restarted, no PM2 app or config was changed, and no transaction
+was sent. The PM2 apps were read from each `~/.pm2/dump.pm2`, not with the `pm2` command.
+**Bold** marks a correction to revision 4.
+
+Proxmox hosts carry labels too: `pve-a` carries `srv-a`; `pve-b` carries `srv-b` and the telemetry
+VM; `pve-c` carries `srv-c` and about 60 containers. The real names are in `host.env` and the
+maintainers' notes.
 
 | | `srv-a` | `srv-b` | `srv-c` |
 |---|---|---|---|
-| Machine | VM | LXC container | VM, on the host whose single HDD also carries ~60 containers |
-| geth | 1.10.26, self-built binary | 1.10.26, official binary | 1.10.26, official binary |
-| PM2 apps | `cointmu-node` (bootnode, no mining) + `cointmu-miner` | one miner process | `cointmu-node` + `cointmu-miner` |
-| Datadirs | `node-data`, `miner-data-v2` | `miner-data` | `node-data`, `miner-data` |
-| P2P | 30303 (node), 30304 (miner) | 30303 | 30303 (node), 30304 (miner) |
-| RPC | 127.0.0.1:8545 behind nginx :8585 | geth on :8585 | node :8585 (kit role `node` puts nginx in front) |
-| Mining | miner only | yes | miner only |
-| Clean stop | `pm2-<user>.service` + soft-shutdown drop-in | same | same |
-| Telemetry | Alloy + chain-metrics collector | same | same |
+| Machine | VM on `pve-a` | LXC container on `pve-b` | VM on `pve-c` |
+| Service user | `netadmin` | `cointmu` | `cointmu` |
+| geth | 1.10.26 (`e5eb32ac`), self-built with go1.22.2, `/usr/local/bin/geth` | 1.10.26 (`e5eb32ac`), official binary (go1.18.5), `~/cointmu-network/bin/geth` | same binary as `srv-b` (same sha256) |
+| PM2 apps | **`cointmu-bootnode`** (no mining) + `cointmu-miner` | **`cointmu-node` + `cointmu-miner`** (split on Nov 5) | `cointmu-node` + `cointmu-miner` |
+| Datadirs | `node-data`, `miner-data-v2` (and two unused `*.broken-20261023-1351` dirs, 313 MB) | **`node-data`, `miner-data`** | `node-data`, `miner-data` |
+| P2P | 30303 (node), 30304 (miner) | **30303 (node), 30304 (miner)** | 30303 (node), 30304 (miner) |
+| RPC | node on loopback :8545, miner on loopback :8546; nginx :8585 → node :8545, private ranges only | **same as `srv-a`** (geth is not on :8585) | **same as `srv-a`** |
+| Mining | miner only, etherbase `0x3c9b…cd85` | **miner only**, etherbase `0x8df4…1e7e` | miner only, etherbase `0xa1dd…1eef` |
+| Clean stop | `pm2-netadmin.service` + soft-shutdown drop-in (miner, then bootnode; 60 s each); `TimeoutStopSec=180` | `pm2-cointmu.service` + drop-in (miner, then node); 180 s | same as `srv-b` |
+| Telemetry | Alloy + `cointmu-chain-metrics.timer` (both local RPCs, loopback) | same | same |
+| RAM / CPUs | 16 GiB / 16 | **6 GiB** (+6 GiB swap) / 8 | 16 GiB / 4 |
+| Disk | 97 GB root, 80 GB free; NVMe SSD on `pve-a` | 98 GB root, 86 GB free; **HDD RAID** on `pve-b`, shared with the telemetry VM | 97 GB root, 77 GB free; single HDD on `pve-c`, shared with ~60 containers |
+| Chain data (node + miner) | 393 MB + 381 MB | 437 MB + 570 MB | 884 MB + 909 MB |
+| NTP | synchronized (timesyncd), offset −26 ms; time zone Asia/Jakarta (the others UTC) | **synchronized through `pve-b`'s clock** (LXC: no timesyncd, `NTP=no`) | synchronized (timesyncd), offset −25 ms |
+| UPS/NUT on the Proxmox host | **none on `pve-a`** | NUT standalone on `pve-b`, UPS online, ~37 min on battery | **none on `pve-c`** |
+| Guest shutdown timeout (Proxmox `down`) | 240 s | 240 s | **not set** (Proxmox default 180 s) |
+| Guest agent / start at boot | **agent off** / yes | (LXC) / yes | agent on / **no** (`onboot` not set) |
 
 All datadirs sit under `~/cointmu-network` of the service user. Each miner has its own etherbase.
 Peering is a static mesh (`static-nodes.json`, `sync-peers.sh`). Outside peers (1.x app users'
 local nodes, some of which mine) connect too.
 
-To confirm in the PR:
+Answers (Dec 17):
 
-- **Q-S1** Is the table above still true (processes, datadir names, binaries, RPC exposure)?
-- **Q-S2** Which hosts run `nginx` for RPC today, and which gateway address(es) do the 1.x app,
-  CLI, explorer and bot use?
-- **Q-S3** Current head height and chain-data size per datadir (for backup space and timing).
-- **Q-S4** Do outside miners (1.x app users) still produce blocks? Share of blocks by
-  non-server etherbases over the last week.
-- **Q-S5** Free disk per server, and an off-host location for a second backup copy.
-- **Q-S6** Which Proxmox host carries each server, and the NUT shutdown timeouts per guest.
-- **Q-S7** Where do the explorer, the bot and the telemetry collector read the chain from?
-- **Q-S8** The deployer account to use (public address only), and its current nonce and balance.
+- **Q-S1** Is the table still true? **Mostly; corrected above.** `srv-b` runs two geth processes
+  like `srv-c` (node on 30303/:8545, miner on 30304/:8546). On every server geth listens on
+  loopback only, and nginx :8585 fronts the node process. `srv-a`'s node app is named
+  `cointmu-bootnode`. All six processes reported head 650,461 with the same hash,
+  `eth_syncing` false, and 5 peers each.
+- **Q-S2** nginx for RPC runs on **all three servers**: :8585 to the local node :8545, private
+  ranges only. Who uses which address:
+  - 1.x desktop app: **no server RPC.** It runs its own geth 1.10.26 (RPC on its loopback :8585),
+    which peers with the three server nodes on 30303 (bootnode enodes built into the app). Its
+    Explorer page indexes that local node.
+  - CLI: default network `local` = `http://127.0.0.1:8585`, i.e. the app's local node. A user may
+    have saved a server URL instead.
+  - Browser extension: a network the user sets; `localhost` means loopback :8545.
+  - Mobile app: the three servers' :8585 (`EXPO_PUBLIC_RPC_URLS`).
+  - Bot: `srv-c` :8585 (`RPC_URL`).
+  - App 2.0: the TLS gateways of section 4.8.
+
+  So the read-only RPC (4.2.1) reaches the mobile app, the bot and CLI users with a saved server
+  URL. It does **not** reach the 1.x desktop app (section 4.11).
+- **Q-S3** Head **650,461** (`0x890c…e193`) on all six processes. Average block time over the last
+  week: 12.64 s (about 6,800 blocks a day), so `N` on Jan 5 is **about 776,000**. Chain data per
+  datadir is in the table: 3.6 GB in all, plus `srv-a`'s 313 MB of unused dirs. The archives of
+  every server at `N` are expected below 5 GB before compression.
+- **Q-S4** **Yes, until Dec 29 (maintainer decision).** Outside miners (1.x app users) may mine
+  until Dec 29. Then the maintainers announce the end of mining (section 4.11), and only the server
+  miners run until the Jan 5 freeze. For the record, the last 7 days (blocks 602,626–650,473,
+  47,848 blocks): `srv-a` 53.18 %, `srv-c` 26.62 %, `srv-b` 20.18 %, **non-server etherbases
+  10 blocks (0.02 %)**, all from one address (`0x8573…82a1`).
+- **Q-S5** Free disk: `srv-a` 80 GB, `srv-b` 86 GB, `srv-c` 77 GB, each far above 2.5 × its
+  datadirs (the preflight factor). Second copy (maintainer decision): **the telemetry VM**, with
+  176 GB free. That is **enough**, more than 30 times the expected archives of all servers. One
+  gap: the telemetry VM shares `pve-b` and its disks with `srv-b`, so for `srv-b` that copy is not
+  off-host. `srv-b`'s archive therefore also goes to a second host (section 2.2).
+- **Q-S6** `srv-a` on `pve-a`, `srv-b` and the telemetry VM on `pve-b`, `srv-c` on `pve-c`.
+  **Only `pve-b` runs NUT** (standalone, `upsd` on localhost only; at low battery it shuts the
+  host down, and Proxmox stops the guests within their timeouts). `pve-a` and `pve-c` have no NUT
+  at all: on power loss `srv-a` and `srv-c` stop uncleanly. Guest shutdown timeouts: `srv-a`
+  240 s, `srv-b` 240 s, telemetry VM 180 s, `srv-c` not set (180 s default, equal to its in-guest
+  `TimeoutStopSec`, so no margin). The guests have no `upsc`, so the preflight UPS check cannot
+  pass on any server today (section 2.2, O4).
+- **Q-S7** The bot reads **`srv-c` :8585** (`srv-c`'s production node). The telemetry collector
+  (`cointmu-chain-metrics`) runs on each server and reads that server's two geth on loopback;
+  Alloy ships metrics and logs to the telemetry VM. The explorer is the 1.x app's Explorer page
+  over the app's local node; no separate explorer service runs on the servers or the telemetry VM.
+  Effects: the rehearsal copy stops `srv-c`'s node for a few minutes, so the bot loses its RPC
+  (section 5); freeze step 9 points the bot at the read-only node; chain-metrics reports every node
+  down from freeze step 8 until the new stack runs (section 4.2).
+- **Q-S8** **Two new accounts**, section 2.1: a deployer funded with 2,020 CMU before Dec 22, and an
+  offline treasury. Both start with nonce 0 and no balance. The maintainers supply the public
+  addresses.
+
+Also checked:
+
+- **NTP:** synchronized on every server and on `pve-a`, `pve-b` and `pve-c` (chrony, offsets under
+  2 ms; `pve-c` now uses the internal gateway, so the DNS problem seen on the devnet host is gone).
+  **No NTP fix is needed.** But `preflight.sh` finds no offset source on `srv-b` (an LXC has
+  neither `chronyc` nor `timesync-status`) and would fail there (O4).
+- **Resources against the plan:** free disk passes the 2.5 × datadir gate on all three by far.
+  The plan had no RAM figure. `srv-b` has the least (6 GiB) and will run geth 1.17, a Lighthouse
+  supernode and a validator client. Rehearsal 1 records the peak memory of that stack (G2 log). If
+  it is above 4 GiB, `srv-b` gets more memory before Jan 5. Disk type: `srv-b` (HDD RAID) and
+  `srv-c` (single shared HDD) are the slow hosts for the upgrade (section 4.3).
+
+### 2.1 Accounts
+
+| Account | Public address | Key held by | Used for | Funding | Signs in this plan |
+|---|---|---|---|---|---|
+| **Deployer** (new) | supplied by the maintainers (`DEPLOYER_ADDRESS` in `host.env`) | the maintainers' own wallet; never on a server or in a script | the one rehearsal transfer per rehearsal (R5, on the copy only); one self-transaction after each rehearsal; the deposit contract (Dec 23–31); the four keyless-sender fundings (private window) | **2,020 CMU** from the genesis allocation, **on chain by Dec 21**, before the R1 copy | yes, only from the maintainers' wallet |
+| **Treasury** (new) | supplied by the maintainers | the maintainers, created and kept **offline** | holds about 100,000 CMU of the genesis allocation | one transfer from the genesis allocation, Dec 23–31 | **never** |
+| `WITHDRAWAL_ADDRESS` | due Jan 1 (O1) | the maintainers | `0x01` withdrawal credentials of the 63 validators | none | no |
+| `DEPOSIT_FUNDERS` | due Jan 1 (O1) | the maintainers' wallets | the 63 deposits (2,016 CMU + gas) | genesis allocation | yes, from the maintainers' wallets (4.6) |
+| Rehearsal throwaway key | created by `rehearsal-setup.sh` | root-only on `srv-c`, deleted by the wipe | every other rehearsal transaction, on the copy only | 2,018 CMU from the deployer, on the copy only | on the copy only |
+
+Deployer amount, exactly:
+
+- **2,018 CMU** must be on the deployer when each rehearsal copy is taken (Dec 22 and Jan 1–3).
+  The rehearsal transfer exists on the copy only, so on real 1912 this is held, not spent.
+- **1 CMU**: 4 × 0.25 CMU to the keyless senders in the private window (section 4.5).
+- **Gas**: deposit-contract creation 2,146,480 (`eth_estimateGas` on Dec 17), two self-transactions,
+  two rehearsal transfers and four fundings at 21,000 each: 2,314,480 gas. At today's fees (base
+  fee 7 wei, tip 1 gwei) that is about 0.0024 CMU.
+- Need: 2,019 CMU + gas. **Fund 2,020 CMU**; the ~1 CMU margin covers the gas up to about
+  400 gwei.
+
+After the last deployer transaction (after the relaunch), about 2,019 CMU remain on the deployer;
+the maintainers move them to the treasury. The plan never signs with the treasury.
+
+### 2.2 Maintainer actions
+
+| Due | Action | Why |
+|---|---|---|
+| Dec 18–19 | Supply the deployer and treasury public addresses; set `DEPLOYER_ADDRESS` in `srv-c`'s `mainnet/config/host.env` | R1 setup checks its one deployer transaction against it |
+| **By Dec 21** | **Fund the deployer with 2,020 CMU** from the genesis allocation; read its balance on two servers | the Dec 22 R1 copy must hold it (R5, R25) |
+| Dec 22 | Tell the bot's users, or point the bot at another server's :8585, while the R1 copy is taken | the bot reads `srv-c`'s node, which stops for the copy (Q-S7) |
+| Dec 23–31 | **Treasury transfer**, about 100,000 CMU, from the genesis allocation | before the R2 copy, so R2 rehearses the final balances; never after the freeze |
+| Before Jan 1 | **NUT on `pve-a` and `pve-c`**, and a UPS state the guests can read (today `upsd` on `pve-b` answers on localhost only and no guest has `upsc`) | UPS clean shutdown is required on all three (4.6.1); preflight fails without it |
+| Before Jan 1 | `srv-c`: Proxmox shutdown timeout 240 s (as `srv-a`, `srv-b`) and start at boot. `srv-a`: enable the guest agent | clean stop and restart after boot (4.7 items 1 and 5) |
+| Before Jan 5 | Choose a second host for `srv-b`'s archive (for example `srv-a`) | the telemetry VM shares `srv-b`'s Proxmox host (Q-S5) |
+| After R1 (Dec 22–23) | If R1's peak memory of one server's stack is above 4 GiB, raise `srv-b`'s memory | `srv-b` has 6 GiB |
+| **Dec 29** | **Announce the end of outside mining** (section 4.11) | maintainer decision (D13) |
+| NTP | none: synchronized everywhere on Dec 17 | — |
+| After relaunch | Move the deployer's remaining ~2,019 CMU to the treasury | the deployer's job is done |
 
 ## 3. Timeline
 
 | Date | Step |
 |---|---|
 | Now | Maintainers install the keyless-sender guard (PR #9) on the telemetry VM |
-| Dec 18–19 | Review of this plan; Q-S1…Q-S8 confirmed in the PR |
+| Dec 17–19 | Q-S1…Q-S8 answered (section 2); review of this plan; deployer and treasury addresses supplied |
 | Dec 19–21 | Scripts written under `mainnet/` (section 8), CI (shellcheck, hygiene) green |
+| **By Dec 21** | **Deployer funded with 2,020 CMU** from the genesis allocation (section 2.1); prerequisite of R1 |
 | **Dec 22** | **Rehearsal 1** on `srv-c` (section 5): find problems, answer the R1 gates |
-| Dec 23–31 | Fixes from R1. `GENESIS_FORK_VERSION` fixed. Deposit contract deployed on the real 1912 by the deployer (R6). Announcements start |
+| Dec 23–31 | Fixes from R1. `GENESIS_FORK_VERSION` fixed. Deposit contract deployed on the real 1912 by the deployer (R6). Treasury transfer (~100,000 CMU). NUT and guest fixes (section 2.2). Announcements start |
+| **Dec 29** | End of outside mining announced; only the server miners run until the freeze (D13) |
 | **By Jan 1** | Maintainers supply the deposit parameters (withdrawal address, funding accounts). Validator keys created on `srv-a` (21) and `srv-b` (21) |
 | **Jan 1–3** | **Rehearsal 2** on `srv-c` with a fresh copy taken **before** any real deposit (fallback Jan 3–4, never later). Then the rehearsal wipe, checked |
 | After the wipe (Jan 3, at the latest Jan 4) | Validator keys created on `srv-c` (21) |
@@ -150,13 +259,16 @@ Order matters. Plain prose because a wrong order loses blocks:
    `get_deposit_count()` (must be 63), `get_deposit_root()` and its balance (must be 2,016 CMU).
    Write them to `freeze.json` and print its sha256. `TTD = TD(N)`.
 7. Snapshot sample balances at `N` (section 4.9) into `balances-N.json`.
-8. Stop every geth with the soft-shutdown and check `Blockchain stopped` in the log.
+8. Stop every geth with the soft-shutdown and check `Blockchain stopped` in the log. From here the
+   chain-metrics collector reports every node down: silence its alerts until the new stack runs.
 9. Copy `srv-a`'s stopped node datadir to the read-only node's own directory. Start the read-only
-   node (section 4.2.1) and point the gateways at it. Reads are back; they were down from step 2
-   (expected under an hour; R2 measures it).
-10. Back up every datadir (both processes on `srv-a` and `srv-c`): `tar` + `zstd`, plus the
+   node (section 4.2.1) and point at it the nginx :8585 front on all three servers (Q-S2) and the
+   bot's `RPC_URL` (Q-S7). Reads are back; they were down from step 2 (expected under an hour; R2
+   measures it).
+10. Back up every datadir (both processes on every server): `tar` + `zstd`, plus the
     nodekeys, start scripts, ecosystem files and binaries, with a sha256 manifest.
-11. Copy each archive off-host (Q-S5). Verify the sha256 on both copies.
+11. Copy each archive to the telemetry VM (Q-S5), and `srv-b`'s also to a second host, because the
+    telemetry VM shares `srv-b`'s Proxmox host. Verify the sha256 on every copy.
 12. Restore test: unpack one archive per server into a scratch dir, start geth 1.10.26 on it with
     `--nodiscover --maxpeers 0 --http=false`, and check head = `N`, `hash(N)` and the sample
     balances. Delete the scratch copy.
@@ -218,10 +330,10 @@ Path B (export/import), only if path A fails:
    re-executed.
 3. Same checks as path A. `hash(N)` and `stateRoot(N)` equal to `freeze.json` prove the import.
 
-Time estimate for ~500k blocks: the ops notes record a 1.10.26 full sync of 282k blocks in about
-7 minutes (≈ 670 blocks/s, mostly empty blocks). Export plus import should be in the same order:
-**15–60 min on SSD-backed hosts; budget up to 3 h on `srv-c`** (shared HDD). R1 measures it
-(gate G2).
+Time estimate for about 776,000 blocks (`N`, Q-S3): the ops notes record a 1.10.26 full sync of
+282k blocks in about 7 minutes (≈ 670 blocks/s, mostly empty blocks). Export plus import should be
+in the same order: **15–60 min on `srv-a` (NVMe SSD); budget up to 3 h on `srv-b` (HDD RAID) and
+`srv-c` (single shared HDD)**. R1 measures it (gate G2).
 
 Run the upgrade on one server first (`srv-a`), compare `hash(N)`/`stateRoot(N)`, then on `srv-b`
 and `srv-c`. A server whose result differs is rebuilt from `srv-a`'s copy.
@@ -306,8 +418,9 @@ gas price 1000 gwei. Its sender needs exactly 0.25 CMU.
 
 Deposit contract (before freeze, real 1912):
 
-1. The deployer account (Q-S8) deploys the canonical deposit-contract creation code from the
-   consensus-specs release. Who pays: the deployer (gas only).
+1. The deployer account (section 2.1) deploys the canonical deposit-contract creation code from
+   the consensus-specs release. Who pays: the deployer (gas only; 2,146,480 gas by
+   `eth_estimateGas` on Dec 17).
 2. Verify: `keccak(eth_getCode)` equals the keccak of the runtime code in the devnet
    `genesis.json` alloc; `get_deposit_count()` = 0; `get_deposit_root()` = the empty-tree root;
    record the address and the deploy block (both go into `chainParams.depositContract`).
@@ -481,7 +594,8 @@ leaves exactly 2/3.
 Consequences in this plan (R22):
 
 - UPS/NUT clean shutdown and the alerts of section 4.7 are **required on all three servers**.
-  `preflight.sh` refuses to start the stack without them.
+  `preflight.sh` refuses to start the stack without them. On Dec 17 only `pve-b` had NUT (Q-S6,
+  section 2.2).
 - Each server carries 21 validators, so no server is special. `srv-c` sits on the host with the
   shared HDD and is the most likely to be slow; its disk alerts matter as much as the others'.
 - Maintenance runs on one server at a time, only while the other two are healthy (all their
@@ -495,8 +609,8 @@ Consequences in this plan (R22):
 
 Required on `srv-a`, `srv-b` and `srv-c` (section 4.6.1):
 
-1. **Clean stop on power loss.** Each Proxmox host's NUT client already shuts guests down. The plan
-   adds: guest shutdown timeout ≥ measured clean-stop time of EL + beacon node (R1 measures it);
+1. **Clean stop on power loss.** Only `pve-b`'s NUT shuts its guests down today; `pve-a` and
+   `pve-c` have no NUT (Q-S6), so it is added there (section 2.2). The plan also adds: guest shutdown timeout ≥ measured clean-stop time of EL + beacon node (R1 measures it);
    `TimeoutStopSec` on the units ≥ that; VMs have the guest agent. R1 tests a `shutdown` of the
    rehearsal stack and checks that geth logs a clean stop and restarts at its head.
 2. **Two independent synced ELs** at least: every validating server runs its own geth, peered with
@@ -540,9 +654,9 @@ Required on `srv-a`, `srv-b` and `srv-c` (section 4.6.1):
   proxy (`devnet/nginx/beacon-location.inc`). The certificate key is created on the server; the
   script prints the SPKI pin (base64 SHA-256). Pins and gateway addresses go into the app build
   secrets (`gatewayEndpoints.ts` is generated at build), never into a tracked file.
-- The legacy plain-HTTP RPC for 1.x wallets and the CLI stays at the address they use today
-  (Q-S2). It is read-only from the isolated node (section 4.2.1) from Jan 5 to the relaunch, then
-  served by geth 1.17 with writes back on.
+- The legacy plain-HTTP RPC (nginx :8585 on each server; used by the mobile app, the bot and CLI
+  users with a saved server URL, Q-S2) stays at that address. It is read-only from the isolated
+  node (section 4.2.1) from Jan 5 to the relaunch, then served by geth 1.17 with writes back on.
 - Checks (`check-services.sh`):
   - TLS handshake and SPKI pin per gateway;
   - `eth_chainId = 0x778`;
@@ -561,7 +675,7 @@ Required on `srv-a`, `srv-b` and `srv-c` (section 4.6.1):
    every beacon node has the same finalized root.
 2. **Balances:** `balances-N.json` holds a fixed sample:
    - the 20 largest holders;
-   - the deployer;
+   - the deployer and the treasury;
    - every deposit funder;
    - every known contract;
    - 50 random accounts with activity.
@@ -608,22 +722,27 @@ Through the existing announcement feed, plus the channels the maintainers use:
 
 | When | Message |
 |---|---|
-| Dec 23 | Date of the freeze; balances are kept; mining ends Jan 5; the 1.x local node stops working |
+| Dec 23 | Date of the freeze; balances are kept; outside mining ends Dec 29; the 1.x local node stops working |
+| **Dec 29** | **End of mining for app users** (maintainer decision D13): from now on only the server miners produce blocks, until the freeze; stop the app's miner |
 | Jan 2 | Reminder; transactions are refused after the freeze time; blocks mined after the freeze are discarded |
-| Jan 5 (freeze) | Chain paused at block `N`; balances stay visible; sends are refused until relaunch (the error reads "tx fee … exceeds the configured cap"); relaunch planned ~Jan 24 |
+| Jan 5 (freeze) | Chain paused at block `N`; balances stay visible; sends are refused until relaunch (the error reads "tx fee … exceeds the configured cap"); a send from the 1.x desktop app is lost; relaunch planned ~Jan 24 |
 | Weekly | Progress |
 | ~Jan 24 | Relaunch; update to app 2.0; what works in 1.x |
 
-What 1.x users see Jan 5–24:
+What 1.x users see Jan 5–24 (who reads what: Q-S2):
 
-- The app and the CLI still show balances and history at `N` through the read-only RPC. Reads are
-  briefly down during freeze steps 2–9.
-- A send fails with the fee-cap error.
+- The mobile app, and the CLI with a saved server URL, show balances and history at `N` through
+  the read-only RPC. Reads are briefly down during freeze steps 2–9. A send fails with the fee-cap
+  error.
+- The 1.x desktop app, its Explorer page and the CLI on its default `local` network read the
+  user's own local node. Once P2P closes (freeze step 3), that node stays at `N` or follows an
+  outside PoW fork that is discarded. A send from it can still enter that node's pool, or an
+  outside fork, and **is never part of the relaunched chain**. The announcements say so.
 - Mining stops.
-- A 1.x local node stays at `N`, or follows an outside PoW fork that is discarded.
 
-After relaunch: the 1.x RPC wallet and the CLI work for balances and sends. Mining and the 1.x
-local node do not, because geth 1.10.26 cannot follow PoS.
+After relaunch: the mobile app and a CLI with a server URL work for balances and sends. The 1.x
+desktop app and its local node do not, because geth 1.10.26 cannot follow PoS: its users move to
+app 2.0.
 
 ## 5. Rehearsals on `srv-c`
 
@@ -636,6 +755,7 @@ Setup:
 1. Stop the production miner on `srv-c` for the rehearsal; its production node keeps running
    (R11).
 2. Take the copy: soft-stop the production node, copy `node-data`, start it again (a few minutes).
+   The bot reads this node (Q-S7) and loses its RPC for those minutes (section 2.2).
 3. The rehearsal stack runs as its own user, with its own dirs and ports. It uses
    `--nodiscover --maxpeers 0` for 1.10.26, no static peers, and a firewall rule that drops its P2P
    ports for every source.
@@ -647,7 +767,8 @@ Setup:
 
 Deployer and nonce (R5): the rehearsal signs **exactly one** transaction from the deployer. It is
 a transfer to a throwaway rehearsal key of 63 × 32 + 2 = 2,018 CMU. That transfer exists on the
-copy only, but the deployer must hold that balance on 1912 when the copy is taken. The throwaway
+copy only, but the deployer must hold that balance on 1912 when the copy is taken (funded with
+2,020 CMU by Dec 21, section 2.1). The throwaway
 key does every other rehearsal transaction: the deposit contract on the copy in R1, the rehearsal
 deposits, and the four sender fundings. After each rehearsal the maintainers send one
 self-transaction from the deployer on real 1912, so the rehearsal transaction can never be
@@ -664,7 +785,7 @@ Rehearsal 1 (Dec 22) gates:
 | Gate | Question | If it fails |
 |---|---|---|
 | G1 | 1.17.11 opens the 1.10 datadir; `hash(N)`, `stateRoot(N)` and samples equal | export/import (G2) |
-| G2 | export/import time and result | if > 3 h on `srv-c`, plan Jan 5–12 around it |
+| G2 | export/import time and result; peak memory of one server's stack (geth 1.17 + beacon node + one validator client) | if > 3 h on `srv-c`, plan Jan 5–12 around it; if the memory peak is > 4 GiB, `srv-b` gets more memory (section 2.2) |
 | G3 | genesis tool builds a Bellatrix state on `N` from deposit logs | build it with `lcli` sub-commands or a small spec-based script; re-test before R2 |
 | G4 | EL accepts the new fork fields on the existing DB (`geth init`) | path B always |
 | G5 | first PoS block `N+1` produced; Shanghai at epoch 1; four keyless deploys; Cancun/Prague/Osaka at `E`; finality | fix config; re-run |
@@ -713,6 +834,8 @@ to Jan 4, leaving under a day before the freeze (R23).
 | R22 | 63 validators as 21/21/21; UPS/NUT and alerts required on all three; one-server-at-a-time maintenance; a fourth validating server is the first follow-up after relaunch. Relies on the spec's `≥` in the 2/3 check (G11 tests it) | With any one server down, finality holds with no spare: one missed attestation stops it, and 4 epochs without finality start the inactivity leak. If the `≥` reading were wrong, one server down would stop finality, as with 64 |
 | R23 | `srv-c` production keys only after the verified rehearsal wipe, in a new path | A leftover rehearsal key or slashing DB mixed with production; on the fallback date, under a day of margin before the freeze |
 | R24 | `WITHDRAWAL_ADDRESS` and `DEPOSIT_FUNDERS` are required parameters; the key and deposit scripts refuse to run without valid values | Wrong credentials are fixed in the deposit for good (withdrawals go to that address) |
+| R25 | The deployer is a new account funded with exactly 2,020 CMU before the R1 copy (Dec 21); its key stays in the maintainers' wallet. The treasury is a new offline account; the plan never signs with it | Underfunded: the rehearsal transfer or the four sender fundings fail. A deployer key on a server could fund a keyless sender before the freeze (4.5.1) |
+| R26 | Outside mining until Dec 29, announced; server miners only from then to the freeze | Outside blocks before the freeze still count; any mined after P2P closes are discarded, which the announcements state |
 
 ## 7. Decisions and open items
 
@@ -733,12 +856,25 @@ Maintainer decisions (Dec 16):
 | D11 | `E` after the contracts are verified, ~Jan 15–17 |
 | D12 | UPS/NUT shutdown and the alerts required on all three servers |
 
+Maintainer decisions (Dec 17):
+
+| # | Decision |
+|---|---|
+| D13 | Outside miners (1.x app users) are allowed until Dec 29; then the end of mining is announced, and only the server miners run until the Jan 5 freeze |
+| D14 | The second, off-host backup copy goes to the telemetry VM |
+| D15 | Two new accounts: a deployer for the migration scripts, funded with only what the plan needs before Dec 22; a treasury of about 100,000 CMU, created and kept offline, never used by the plan |
+
 Still open:
 
 - **O1** `WITHDRAWAL_ADDRESS` and `DEPOSIT_FUNDERS`, due before Jan 1.
-- **O2** Q-S1…Q-S8, to be confirmed in the PR.
+- **O2** Q-S1…Q-S8 answered on Dec 17 (section 2). The maintainer actions of section 2.2 are open,
+  first among them the deployer and treasury addresses and the deployer funding by Dec 21.
 - **O3** First follow-up after the relaunch: a fourth validating server (host, date, funding of
   its deposits), so one server down no longer leaves the chain without a spare.
+- **O4** `preflight.sh` follow-ups found by the Dec 17 checks, before R2: the NTP check needs an
+  offset source on an LXC (`srv-b` has neither `chronyc` nor `timesync-status`), and the UPS check
+  runs `upsc` in the guest, which no server has and which `pve-b`'s localhost-only `upsd` would not
+  answer.
 
 ## 8. Script layout (written Dec 19–21)
 
