@@ -148,6 +148,9 @@ services:
       # QUIC off: its port is not published.
       - --port=${LIGHTHOUSE_P2P_PORT}
       - --enr-address=${HOST_IP}
+      # Key from the secrets dir (init-secrets.sh), kept by reset.sh: the ENR in BOOTNODE_ENR
+      # survives resets.
+      - --network-dir=/network
       - --disable-quic
       - --target-peers=${LIGHTHOUSE_TARGET_PEERS}
       - --disable-upnp
@@ -166,6 +169,8 @@ services:
       - genesis:/genesis:ro
       - beacon-data:/data
       - ${SECRETS_DIR}/jwt.hex:/secrets/jwt.hex:ro
+      # Writable: Lighthouse writes its key (on a first start), enr.dat and metadata here.
+      - ${SECRETS_DIR}/lighthouse-net:/network
     networks:
       engine:
         # Fixed: nimbus dials this address as its direct peer.

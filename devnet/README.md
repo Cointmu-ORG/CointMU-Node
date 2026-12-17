@@ -125,6 +125,7 @@ install -m 644 host/cointmu-devnet-alert.cron /etc/cron.d/cointmu-devnet-alert
 | `keys/vc/`, `keys/vc-offline/` | Lighthouse keystores and passwords (62 + 2, disjoint). Moved keys stay here, with `enabled: false`. |
 | `keys/nimbus/` | Nimbus keystores, passwords and slashing DB (owned by `NIMBUS_UID`). `init-keys.sh` refuses a key enabled in both the vc and here. |
 | `nimbus-net/` | Nimbus's P2P network key (`network_key.json`, owned by `NIMBUS_UID`), written by Nimbus on its first start. `reset.sh` keeps it, so the peer ID and ENR (`BOOTNODE_ENR`) never change. Locked with Nimbus's built-in insecure password (`--insecure-netkey-password`, the only non-interactive option): only the file permissions protect it. |
+| `lighthouse-net/` | The Lighthouse beacon's network dir (`--network-dir`): its P2P key `key`, plus `enr.dat` and `metadata`, which Lighthouse writes. `init-secrets.sh` takes the key over from an existing `beacon-data` volume (no volume: Lighthouse writes a new key on its first start), and `reset.sh` keeps it, so the peer ID and ENR (in `BOOTNODE_ENR`) never change. |
 | `jwt-nimbus.hex`, `keymanager-token` | Engine API secret (geth-nimbus ↔ nimbus) and the Nimbus keymanager token |
 | `tls/` | `key.pem`, `spare-key.pem`, `cert.pem` and `pins.txt` (SPKI pins of both keys) for the TLS fronts |
 | `moves/<time>/` | Per move: the vc definitions before the move and the exported interchange |
@@ -213,8 +214,6 @@ bounded, so the beacon volume grows only with the chain (≈ 26 MiB/day measured
   last one it wrote, so it never stores period 1 (epochs 256-511, about 13.6 h to 27.3 h after
   genesis). A bootstrap for a root in that period gets 404 `Sync committee for period 1 not found`
   for the life of the chain; Nimbus (the second gateway) serves it. Later periods are stored.
-- **The Lighthouse ENR changes on a reset.** Its network key lives in the `beacon-data` volume,
-  which `reset.sh` removes; run `scripts/p2p-ids.sh` after a reset and update `BOOTNODE_ENR`.
 
 ## Not here yet (next steps)
 

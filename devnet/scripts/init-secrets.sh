@@ -9,6 +9,8 @@
 #   keys/nimbus/       nimbus keystores and passwords (filled by move-validators.sh)
 #   nimbus-net/        nimbus's P2P network key, which nimbus writes on its first start, so its
 #                      peer ID and ENR survive restarts and resets
+#   lighthouse-net/    the Lighthouse beacon's network dir (--network-dir): its P2P key, so its
+#                      peer ID and ENR (BOOTNODE_ENR) survive resets
 #   tls/               proxy TLS key + self-signed cert (IP SAN), a spare key, and pins.txt with
 #                      both base64 SHA-256 SPKI pins for the app (the spare allows a rotation
 #                      without an app release)
@@ -51,6 +53,26 @@ new_geth_nodekey() {
   openssl rand -hex 32
 }
 
+# Takes over the key of an existing beacon-data volume, so introducing lighthouse-net keeps the
+# Lighthouse peer ID. Without such a volume the dir stays empty and Lighthouse writes a new key on
+# its first start.
+take_over_lighthouse_key() {
+  local volume="${COMPOSE_PROJECT_NAME}_beacon-data" key="$SECRETS_DIR/lighthouse-net/key"
+  if [[ -s "$key" ]]; then
+    log "keep existing lighthouse-net/key"
+    return
+  fi
+  docker volume inspect "$volume" > /dev/null 2>&1 || return 0
+  if docker run --rm --network none -v "$volume:/data:ro" --entrypoint cat "$LIGHTHOUSE_IMAGE" \
+    /data/beacon/network/key > "$key.tmp" 2> /dev/null && [[ -s "$key.tmp" ]]; then
+    chmod 600 "$key.tmp"
+    mv "$key.tmp" "$key"
+    log "took over lighthouse-net/key from $volume"
+  else
+    rm -f "$key.tmp"
+  fi
+}
+
 write_once "$SECRETS_DIR/mnemonic.txt" new_mnemonic
 write_once "$SECRETS_DIR/test-mnemonic.txt" new_mnemonic
 write_once "$SECRETS_DIR/jwt.hex" new_jwt
@@ -65,6 +87,8 @@ chown "$NIMBUS_UID:$NIMBUS_UID" "$SECRETS_DIR/jwt-nimbus.hex" "$SECRETS_DIR/keym
 install -d -m 700 -o "$NIMBUS_UID" -g "$NIMBUS_UID" \
   "$SECRETS_DIR/keys/nimbus" "$SECRETS_DIR/keys/nimbus/validators" "$SECRETS_DIR/keys/nimbus/secrets" \
   "$SECRETS_DIR/nimbus-net"
+install -d -m 700 "$SECRETS_DIR/lighthouse-net"
+take_over_lighthouse_key
 
 readonly TLS_DIR="$SECRETS_DIR/tls"
 readonly TLS_CERT_DAYS=825
