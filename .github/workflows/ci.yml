@@ -48,6 +48,19 @@ jobs:
           shellcheck --version
           git ls-files -z '*.sh' | xargs -0 shellcheck -x --source-path=SCRIPTDIR --severity=warning
 
+  guard-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Keyless-sender guard against a fake RPC (localhost only)
+        run: mainnet/guard/test/test-guard-keyless.sh
+
   gitleaks:
     runs-on: ubuntu-24.04
     timeout-minutes: 10

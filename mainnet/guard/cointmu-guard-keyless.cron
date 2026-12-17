@@ -1,0 +1,6 @@
+# Keyless-sender guard for chain 1912 (mainnet/guard/README.md), on the telemetry VM until the
+# freeze. Every 5 minutes: CRITICAL/LOST at once (repeated hourly), WARN on change. Daily report at
+# 06:00 (host time). Output and errors go to syslog. Remove this file at freeze step 1.
+# Install: install -m 644 cointmu-guard-keyless.cron /etc/cron.d/cointmu-guard-keyless
+*/5 * * * * cointmu-guard /opt/cointmu-guard/guard-keyless.sh 2>&1 | logger -t cointmu-guard-keyless
+0 6 * * * cointmu-guard /opt/cointmu-guard/guard-keyless.sh --daily 2>&1 | logger -t cointmu-guard-keyless
