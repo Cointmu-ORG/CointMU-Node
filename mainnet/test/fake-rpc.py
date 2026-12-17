@@ -6,7 +6,8 @@ The scenario is read on every request, so a test can change it between runs:
   {"chain_id": "0x778", "block_number": "0x..", "peer_count": "0x0",
    "blocks": {"<0x number>": {block}}, "accounts": {"<address lowercase>": {"balance", "nonce", "code"}},
    "calls": {"<4-byte selector>": "<result>"}, "logs": [log, ...], "txs": {"<hash>": {tx}},
-   "txpool_pending": "0x0", "errors": {"<method>": "<message>"}, "results": {"<method>": <result>}}
+   "txpool_pending": "0x0", "errors": {"<method>": "<message>"}, "results": {"<method>": <result>},
+   "beacon": {"<GET path with query>": <JSON reply>}}   (beacon API, GET; 404 when absent)
 """
 import http.server
 import json
@@ -67,6 +68,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_response(200)
         self.end_headers()
         self.wfile.write(out)
+
+    def do_GET(self) -> None:
+        reply = json.loads(SCENARIO.read_text()).get("beacon", {}).get(self.path)
+        self.send_response(200 if reply is not None else 404)
+        self.end_headers()
+        if reply is not None:
+            self.wfile.write(json.dumps(reply).encode())
 
     def log_message(self, *args: object) -> None:
         pass

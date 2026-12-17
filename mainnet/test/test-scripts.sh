@@ -10,7 +10,8 @@ here="$(cd "$(dirname "$0")" && pwd)"
 mainnet="$here/.."
 work="$(mktemp -d)"
 fake_pid=""
-trap 'kill "$fake_pid" 2> /dev/null || true; rm -rf "$work"' EXIT
+fake2_pid=""
+trap 'kill "$fake_pid" "$fake2_pid" 2> /dev/null || true; rm -rf "$work"' EXIT
 failures=0
 
 readonly FUNDER=0xAAaA000000000000000000000000000000000001
@@ -37,17 +38,22 @@ expect() {
 # ---- fake environment ----------------------------------------------------------------------------
 mkdir -p "$work/bin" "$work/docker" "$work/config" "$work/rehearsal"
 echo '{}' > "$work/scenario.json"
+echo '{}' > "$work/scenario2.json"
+# A second fake stands for the second beacon node (bn-b).
 python3 -I "$here/fake-rpc.py" "$work/scenario.json" "$work/port" &
 fake_pid=$!
-for _ in $(seq 50); do [[ -s "$work/port" ]] && break; sleep 0.1; done
-port="$(cat "$work/port")"
+python3 -I "$here/fake-rpc.py" "$work/scenario2.json" "$work/port2" &
+fake2_pid=$!
+for _ in $(seq 50); do [[ -s "$work/port" && -s "$work/port2" ]] && break; sleep 0.1; done
+port="$(cat "$work/port")" port2="$(cat "$work/port2")"
 url="http://127.0.0.1:$port"
 
-cp "$mainnet/config/images.env" "$mainnet/config/requirements-bls.txt" "$work/config/"
+cp "$mainnet/config/images.env" "$mainnet/config/requirements-bls.txt" "$mainnet/config/docker.env" "$work/config/"
 sed 's/^MIN_GENESIS_ACTIVE_VALIDATOR_COUNT=.*/MIN_GENESIS_ACTIVE_VALIDATOR_COUNT=2/' \
   "$mainnet/config/fork-schedule.env" > "$work/config/fork-schedule.env"
 sed -e "s#^REHEARSAL_DIR=.*#REHEARSAL_DIR=$work/rehearsal#" -e "s#^REHEARSAL_LOG_DIR=.*#REHEARSAL_LOG_DIR=$work/rehearsal/logs#" \
   -e "s#^R_EL110_HTTP_PORT=.*#R_EL110_HTTP_PORT=$port#" -e "s#^R_RO_HTTP_PORT=.*#R_RO_HTTP_PORT=$port#" \
+  -e "s#^R_BN_HTTP_PORT=.*#R_BN_HTTP_PORT=$port#" -e "s#^R_BN2_HTTP_PORT=.*#R_BN2_HTTP_PORT=$port2#" \
   "$mainnet/config/rehearsal.env" > "$work/config/rehearsal.env"
 host_env() {
   cat > "$work/config/host.env" << EOF
@@ -104,6 +110,33 @@ expect "guard refuses a container with a bootnode" 1 "bootnode or static peer" i
 echo "--datadir /data --maxpeers 0" > "$work/docker/args.cmu-r1-el110"
 scenario '{"peer_count": "0x1"}'; expect "guard refuses a node with a peer" 1 "has 1 peer" in_lib require_rehearsal_host
 scenario '{"peer_count": "0x0"}'; expect "guard passes with a running node without peers" 0 "" in_lib require_rehearsal_host
+: > "$work/docker/running"
+
+# The two rehearsal beacon nodes may peer with each other on loopback, and with nothing else.
+readonly BN1_ID=16Uiu2HAmBn1BeaconNodeFirst BN2_ID=16Uiu2HAmBn2BeaconNodeSecond
+# bn_scenario <file> <own id> <peer id> <peer address>
+bn_scenario() {
+  printf '{"beacon": {"/eth/v1/node/identity": {"data": {"peer_id": "%s"}}, "/eth/v1/node/peers?state=connected": {"data": [{"peer_id": "%s", "last_seen_p2p_address": "%s", "state": "connected"}]}}}\n' \
+    "$2" "$3" "$4" > "$1"
+}
+printf 'cmu-r1-bn\ncmu-r1-bn-b\n' > "$work/docker/running"
+echo "lighthouse bn --disable-discovery" > "$work/docker/args.cmu-r1-bn"
+echo "lighthouse bn --boot-nodes /ip4/127.0.0.1/tcp/19000/p2p/$BN1_ID --trusted-peers $BN1_ID" > "$work/docker/args.cmu-r1-bn-b"
+bn_scenario "$work/scenario.json" "$BN1_ID" "$BN2_ID" /ip4/127.0.0.1/tcp/19002
+bn_scenario "$work/scenario2.json" "$BN2_ID" "$BN1_ID" /ip4/127.0.0.1/tcp/19000
+expect "guard passes two beacon nodes peered on loopback" 0 "" in_lib require_rehearsal_host
+bn_scenario "$work/scenario.json" "$BN1_ID" "$BN2_ID" /ip4/198.51.100.7/tcp/19002
+expect "guard refuses a beacon peer off loopback" 1 "not a rehearsal beacon node on loopback" in_lib require_rehearsal_host
+bn_scenario "$work/scenario.json" "$BN1_ID" 16Uiu2HAmStranger /ip4/127.0.0.1/tcp/9000
+expect "guard refuses a loopback peer that is not bn-b" 1 "peer 16Uiu2HAmStranger" in_lib require_rehearsal_host
+bn_scenario "$work/scenario.json" "$BN1_ID" "$BN2_ID" /ip4/127.0.0.1/tcp/19002
+echo "lighthouse bn --boot-nodes /ip4/198.51.100.7/tcp/9000/p2p/$BN1_ID" > "$work/docker/args.cmu-r1-bn-b"
+expect "guard refuses a boot node off loopback" 1 "not a loopback multiaddr" in_lib require_rehearsal_host
+echo "lighthouse bn --boot-nodes enr:-Iu4QExample" > "$work/docker/args.cmu-r1-bn-b"
+expect "guard refuses a boot ENR" 1 "not a loopback multiaddr" in_lib require_rehearsal_host
+echo "lighthouse bn --libp2p-addresses /ip4/127.0.0.1/tcp/19000" > "$work/docker/args.cmu-r1-bn-b"
+expect "guard refuses --libp2p-addresses" 1 "bootnode or static peer" in_lib require_rehearsal_host
+echo '{}' > "$work/scenario.json"
 : > "$work/docker/running"
 
 # ---- lib: steps, dry-run, required inputs --------------------------------------------------------
@@ -208,6 +241,12 @@ expect "check-readonly fails without --nodiscover and the fee cap" 1 "runs witho
 python3 -I -c 'import json, sys; s = json.load(open(sys.argv[1])); s["accounts"]["0x%040x" % 0xb0]["balance"] = "0x1"; json.dump(s, open(sys.argv[1], "w"))' "$work/scenario.json"
 expect "balance sample detects a changed balance" 1 "balance: 1 at block 10" \
   python3 -I "$mainnet/scripts/py/balance_sample.py" compare --rpc "$url" --sample "$work/balances.json"
+
+# ---- Docker: no default bridge on the hosts, so every `docker run` names its network --------------
+no_network="$(grep -nE '^[^#]*docker run ' "$mainnet"/scripts/*.sh "$mainnet"/host/*.sh | grep -v -- '--network ' || true)"
+[[ -z "$no_network" ]] && echo "ok   every docker run names --network" ||
+  { echo "FAIL docker run without --network:"; echo "$no_network"; failures=$((failures + 1)); }
+expect "install-docker refuses a bad option" 1 "usage" "$mainnet/host/install-docker.sh" --no-such-option
 
 # ---- every script refuses without its required inputs --------------------------------------------
 for script in deploy-deposit init-validator-keys check-deposit-data verify-deposits freeze readonly-node \
