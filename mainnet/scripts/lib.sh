@@ -148,10 +148,22 @@ r_container() {
 
 r_running() { [[ "$(docker inspect -f '{{.State.Running}}' "$R_CONTAINER_PREFIX$1" 2> /dev/null)" == true ]]; }
 
+# Fees of every throwaway-key transaction. The max fee is explicit: on a chain with a near-zero
+# base fee (1912 and its copy) cast's own estimate falls below the tip and cast refuses to send.
+readonly CAST_FEES=(--gas-price 3gwei --priority-gas-price 2gwei)
+
 # cast_run <cast args...> : pinned Foundry on the host network, rehearsal secrets read-only.
 cast_run() {
   docker run --rm --user 0 --network host --entrypoint cast \
     -v "$REHEARSAL_SECRETS_DIR:/secrets:ro" "$FOUNDRY_IMAGE" "$@"
+}
+
+# cast_send <cast send args...> : prints cast's output. cast 1.10 writes its --json errors to
+# stdout, so a caller capturing the output would otherwise fail without a message.
+cast_send() {
+  local out
+  out="$(cast_run send "${CAST_FEES[@]}" "$@")" || die "cast send failed: $out"
+  printf '%s\n' "$out"
 }
 
 throwaway_address() { cat "$REHEARSAL_SECRETS_DIR/throwaway-address.txt"; }
@@ -306,7 +318,11 @@ write_testnet_dir() {
   # shellcheck disable=SC2046 # one KEY=VALUE word per line by construction
   python3 -I "$PY_DIR/chain_config.py" config-yaml --template "$DEVNET_CONFIG_TEMPLATE" --out "$dir/config.yaml" \
     CONFIG_NAME="$CONFIG_NAME" DEPOSIT_CHAIN_ID=1912 DEPOSIT_NETWORK_ID=1912 $values "$@"
-  [[ -s "$dir/deploy_block.txt" ]] || echo 0 > "$dir/deploy_block.txt"
+  # Lighthouse v8.3.3 refuses a testnet dir without deposit_contract_block.txt.
+  local file
+  for file in deploy_block.txt deposit_contract_block.txt; do
+    [[ -s "$dir/$file" ]] || echo 0 > "$dir/$file"
+  done
 }
 
 readonly LOG_CHUNK_BLOCKS=5000

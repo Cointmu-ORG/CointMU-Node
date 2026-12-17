@@ -47,7 +47,7 @@ url="$(r_url "$R_EL117_HTTP_PORT")"
 as_rehearsal() { docker run --rm --user "$(r_uid):$(r_gid)" --network none "$@"; }
 
 prepare_direct() {
-  run install -d -m 750 -o "$REHEARSAL_USER" -g "$REHEARSAL_USER" "$target"
+  run install -d -m 750 -o "$REHEARSAL_USER" -g "$REHEARSAL_USER" "$target" "$target/geth"
   run rsync -a --delete --exclude LOCK "$FROZEN_DIR/geth/chaindata/" "$target/geth/chaindata/"
   run chown -R "$REHEARSAL_USER:$REHEARSAL_USER" "$target"
 }

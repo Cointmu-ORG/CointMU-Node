@@ -34,7 +34,7 @@ start_run_log "$REHEARSAL_LOG_DIR"
 
 copy_frozen() {
   [[ -e "$RO_DIR/.copied" ]] && { log "read-only copy exists"; return; }
-  run install -d -m 750 -o "$REHEARSAL_USER" -g "$REHEARSAL_USER" "$RO_DIR"
+  run install -d -m 750 -o "$REHEARSAL_USER" -g "$REHEARSAL_USER" "$RO_DIR" "$RO_DIR/geth"
   run rsync -a --delete --exclude LOCK "$FROZEN_DIR/geth/chaindata/" "$RO_DIR/geth/chaindata/"
   run chown -R "$REHEARSAL_USER:$REHEARSAL_USER" "$RO_DIR"
   run touch "$RO_DIR/.copied"

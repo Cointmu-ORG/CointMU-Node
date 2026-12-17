@@ -12,7 +12,6 @@ source "$(dirname "$0")/lib.sh"
 readonly STATE_DIR="$REHEARSAL_DIR/state"
 readonly MINE_WAIT_SECONDS=3600
 readonly POLL_SECONDS=10
-readonly TIP=(--priority-gas-price 2gwei)
 readonly DEPOSIT_VALUE=32ether
 
 for arg in "$@"; do
@@ -40,8 +39,10 @@ no_pending() {
 }
 
 send_missing() {
-  local entry pubkey hash sent=0
+  local entry pubkey hash sent=0 nonce
   no_pending || die "the throwaway key has pending transactions: wait until they are mined, then re-run"
+  # Explicit nonces: with --async, cast picks the same nonce for back-to-back sends.
+  nonce="$(hex_to_dec "$(rpc "$url" eth_getTransactionCount "[\"$(throwaway_address)\",\"pending\"]")")"
   fetch_deposit_logs "$url" "$DEPOSIT_CONTRACT_ADDRESS" "$DEPOSIT_CONTRACT_BLOCK" \
     "$(hex_to_dec "$(rpc "$url" eth_blockNumber)")" "$work/logs.json"
   python3 -I "$PY_DIR/deposits.py" logged-pubkeys "$work/logs.json" > "$work/done.txt"
@@ -50,11 +51,11 @@ send_missing() {
     read -r pubkey creds sig root <<< "$entry"
     if grep -qix -- "$pubkey" "$work/done.txt"; then continue; fi
     if ((DRY_RUN)); then log "DRY-RUN: deposit $pubkey"; continue; fi
-    hash="$(cast_run send "${TIP[@]}" --async --rpc-url "$url" --mnemonic /secrets/throwaway-mnemonic.txt \
+    hash="$(cast_send --async --nonce "$nonce" --rpc-url "$url" --mnemonic /secrets/throwaway-mnemonic.txt \
       --mnemonic-index 0 --value "$DEPOSIT_VALUE" "$DEPOSIT_CONTRACT_ADDRESS" \
       'deposit(bytes,bytes,bytes,bytes32)' "$pubkey" "$creds" "$sig" "$root")"
     echo "$hash" >> "$work/hashes.txt"
-    sent=$((sent + 1))
+    sent=$((sent + 1)) nonce=$((nonce + 1))
   done < <(python3 -I -c '
 import json, sys
 for path in sys.argv[1:]:

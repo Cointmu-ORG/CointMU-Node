@@ -54,7 +54,7 @@ check_reads() {
 
 unfunded_raw_tx() {
   local key
-  key="$(docker run --rm --network none --entrypoint cast "$FOUNDRY_IMAGE" wallet new --json | json_get 0.private_key)"
+  key="$(docker run --rm --network none --entrypoint cast "$FOUNDRY_IMAGE" wallet new --json | json_get data.0.private_key)"
   docker run --rm --network none --entrypoint cast "$FOUNDRY_IMAGE" mktx --private-key "$key" \
     --chain 1912 --nonce 0 --gas-limit 21000 --gas-price 1gwei --legacy "$BURN_ADDRESS"
 }

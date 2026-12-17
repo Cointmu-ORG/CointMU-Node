@@ -80,7 +80,11 @@ case "$1" in
     else cat "$d/args.$name" 2> /dev/null; fi ;;
   exec) cat "$d/peers" 2> /dev/null || echo 0 ;;
   run)
-    if [[ " $* " == *" wallet new "* ]]; then echo '[{"address":"0x1111111111111111111111111111111111111111","private_key":"0x01"}]'
+    # cast 1.10 prints --json errors to stdout as an envelope.
+    if [[ " $* " == *" send "* ]]; then
+      echo '{"schema_version":1,"success":false,"data":null,"errors":[{"level":"error","code":"cast.error","message":"max fee too low"}],"warnings":[]}'
+      exit 1
+    elif [[ " $* " == *" wallet new "* ]]; then echo '{"schema_version":1,"success":true,"data":[{"address":"0x1111111111111111111111111111111111111111","private_key":"0x01"}],"errors":[],"warnings":[]}'
     elif [[ " $* " == *" mktx "* ]]; then echo 0xf86b80843b9aca0082520894000000000000000000000000000000000000dead8080
     fi ;;
 esac
@@ -150,6 +154,9 @@ bad_address() { X=0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed require_address X; 
 expect "a non-checksummed address is refused" 1 "not an EIP-55" in_lib bad_address
 empty_input() { X="" require_set X; }
 expect "an empty required input is refused" 1 "X is required" in_lib empty_input
+expect "a failed cast send logs cast's own error" 1 "cast send failed: .*max fee too low" in_lib cast_send --rpc-url "$url" 0x0
+testnet_files() { write_testnet_dir "$work/testnet" rehearsal && ls "$work/testnet"; }
+expect "the key-creation testnet dir has both block files (Lighthouse v8.3.3)" 0 "deposit_contract_block.txt" in_lib testnet_files
 
 # ---- deploy-deposit.sh --verify ------------------------------------------------------------------
 runtime="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["alloc"]["0x00000000219ab540356cBB839Cbe05303d7705Fa"]["code"])' "$mainnet/../devnet/chain-config/genesis.json")"
