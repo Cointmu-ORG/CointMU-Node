@@ -158,8 +158,9 @@ throwaway_address() { cat "$REHEARSAL_SECRETS_DIR/throwaway-address.txt"; }
 
 # require_rehearsal_host : the rehearsal-only refusal (plan section 5). Refuses unless this host is
 # srv-c by label, host name and machine id; when a bootnode runs here; when a rehearsal container
-# is configured with a bootnode, boot ENR or static/trusted peer; and when a running rehearsal
-# node has any peer (1912 or other).
+# is configured with a bootnode, a static peer or a boot node off loopback; when a rehearsal
+# execution node has any peer; and when a rehearsal beacon node has a peer other than the other
+# rehearsal beacon node on loopback.
 require_rehearsal_host() {
   require_rehearsal_identity
   ! pgrep -x bootnode > /dev/null || die "a bootnode process runs on this host"
@@ -185,18 +186,57 @@ check_rehearsal_containers() {
   while read -r name; do
     [[ -n "$name" ]] || continue
     args="$(docker inspect -f '{{join .Args " "}}' "$name")"
-    [[ ! "$args" =~ --(bootnodes|boot-nodes|libp2p-addresses|trusted-peers|staticpeers) ]] ||
-      die "container $name is configured with a bootnode or static peer"
+    check_peer_flags "$name" "$args"
   done < <(docker ps --format '{{.Names}}' --filter "name=^$R_CONTAINER_PREFIX")
   check_no_peers el110 "$R_EL110_HTTP_PORT"
   check_no_peers ro "$R_RO_HTTP_PORT"
   check_no_peers el117 "$R_EL117_HTTP_PORT"
-  if r_running bn; then
-    local peers
-    peers="$(curl -sf -m "$HTTP_TIMEOUT_SECONDS" "$(r_url "$R_BN_HTTP_PORT")/eth/v1/node/peer_count" |
-      json_get data.connected)" || die "rehearsal beacon node does not answer peer_count"
-    [[ "$peers" == 0 ]] || die "rehearsal beacon node has $peers peer(s)"
-  fi
+  check_no_peers el117-b "$R_EL117B_HTTP_PORT"
+  check_bn_peers
+}
+
+# check_peer_flags <container> <args> : execution nodes get no peer flags at all. A beacon node may
+# name only the other rehearsal beacon node: a boot node multiaddr on 127.0.0.1 (no ENR, which could
+# carry any address) and trusted peer ids.
+check_peer_flags() {
+  local name="$1" args="$2" addrs addr
+  [[ ! "$args" =~ --(bootnodes|staticpeers|libp2p-addresses) ]] ||
+    die "container $name is configured with a bootnode or static peer"
+  [[ "$args" =~ --boot-nodes[=\ ]([^ ]+) ]] || return 0
+  IFS=, read -ra addrs <<< "${BASH_REMATCH[1]}"
+  for addr in "${addrs[@]}"; do
+    [[ "$addr" =~ ^/ip4/127\.0\.0\.1/(tcp|udp)/[0-9]+(/quic-v1)?/p2p/[1-9A-HJ-NP-Za-km-z]+$ ]] ||
+      die "container $name has a boot node that is not a loopback multiaddr: $addr"
+  done
+}
+
+# The rehearsal beacon nodes: container suffix and HTTP port.
+rehearsal_bns() { printf '%s %s\n' bn "$R_BN_HTTP_PORT" bn-b "$R_BN2_HTTP_PORT"; }
+
+# check_bn_peers : a running rehearsal beacon node may peer only with another running rehearsal
+# beacon node, over loopback (maintainer rule: no peer outside srv-c).
+check_bn_peers() {
+  local name port id ids="" peers
+  while read -r name port; do
+    r_running "$name" || continue
+    id="$(bn_get "$(r_url "$port")" /eth/v1/node/identity | json_get data.peer_id)" ||
+      die "rehearsal beacon node $name does not answer its identity"
+    ids+="$id "
+  done < <(rehearsal_bns)
+  while read -r name port; do
+    r_running "$name" || continue
+    peers="$(bn_get "$(r_url "$port")" '/eth/v1/node/peers?state=connected')" ||
+      die "rehearsal beacon node $name does not answer its peer list"
+    python3 -I -c '
+import json, sys
+allowed = set(sys.argv[1].split())
+bad = [(p["peer_id"], str(p.get("last_seen_p2p_address"))) for p in json.load(sys.stdin)["data"]]
+bad = [(i, a) for i, a in bad if i not in allowed or not a.startswith("/ip4/127.0.0.1/")]
+for i, a in bad:
+    print("peer " + i + " at " + a, file=sys.stderr)
+sys.exit(1 if bad else 0)' "$ids" <<< "$peers" ||
+      die "rehearsal beacon node $name has a peer that is not a rehearsal beacon node on loopback"
+  done < <(rehearsal_bns)
 }
 
 # check_no_peers <container suffix> <http port> : only when that node runs.

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Verification of the PoS chain (migration plan 4.9 items 1-3; gate G5), Rehearsal 1:
-#   1. finality: lag <= MAX_FINALITY_LAG_EPOCHS and all genesis validators live in the last epoch
+#   1. finality: lag <= MAX_FINALITY_LAG_EPOCHS and all genesis validators live in the last epoch;
+#      bn and bn-b agree and are peered with each other
 #   2. balances: the sample equal at N on geth 1.17; at the head, differences are listed
 #   3. supply: deposit contract balance at N = validators x 32 CMU = the genesis balances, and every
 #      genesis validator active
@@ -29,7 +30,7 @@ done
 require_root
 require_rehearsal_host
 start_run_log "$REHEARSAL_LOG_DIR"
-el_url="$(r_url "$R_EL117_HTTP_PORT")" bn_url="$(r_url "$R_BN_HTTP_PORT")"
+el_url="$(r_url "$R_EL117_HTTP_PORT")" bn_url="$(r_url "$R_BN_HTTP_PORT")" bn2_url="$(r_url "$R_BN2_HTTP_PORT")"
 freeze="$STATE_DIR/freeze.json"
 count="$MIN_GENESIS_ACTIVE_VALIDATOR_COUNT"
 
@@ -45,6 +46,17 @@ check_finality() {
   live="$(live_count "$bn_url" $((head - 1)) $(seq 0 $((count - 1))))"
   [[ "$live" == "$count" ]] && ok "$live of $count validators live in epoch $((head - 1))" ||
     fail "$live of $count validators live in epoch $((head - 1))"
+}
+
+# The two beacon nodes agree and are peered with each other only (the guard checks the "only").
+check_bn_pair() {
+  local f1 f2 p1 p2
+  f1="$(finalized_epoch "$bn_url")" f2="$(finalized_epoch "$bn2_url")"
+  ((f1 - f2 <= 1 && f2 - f1 <= 1)) && ok "bn and bn-b finalized epochs $f1 / $f2" ||
+    fail "bn and bn-b disagree on finality: $f1 / $f2"
+  p1="$(bn_get "$bn_url" /eth/v1/node/peer_count | json_get data.connected)"
+  p2="$(bn_get "$bn2_url" /eth/v1/node/peer_count | json_get data.connected)"
+  [[ "$p1" == 1 && "$p2" == 1 ]] && ok "bn and bn-b peered with each other" || fail "peer counts bn $p1, bn-b $p2 (want 1 and 1)"
 }
 
 check_balances() {
@@ -79,6 +91,7 @@ check_forks() {
 }
 
 check_finality
+check_bn_pair
 check_balances
 check_supply
 ((after_e)) && check_forks

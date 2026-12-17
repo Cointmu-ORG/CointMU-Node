@@ -27,7 +27,8 @@ require_root
 require_set PROD_P2P_PORTS
 
 r_p2p_ports() {
-  printf '%s\n' "$R_EL110_P2P_PORT" "$R_RO_P2P_PORT" "$R_EL117_P2P_PORT" "$R_BN_P2P_PORT" "$R_BN_QUIC_PORT"
+  printf '%s\n' "$R_EL110_P2P_PORT" "$R_RO_P2P_PORT" "$R_EL117_P2P_PORT" "$R_BN_P2P_PORT" "$R_BN_QUIC_PORT" \
+    "$R_EL117B_P2P_PORT" "$R_BN2_P2P_PORT" "$R_BN2_QUIC_PORT"
 }
 
 # rules <iptables|ip6tables> : the wanted rules of both chains, in `-A` form.
