@@ -159,13 +159,14 @@ class ChainConfig(unittest.TestCase):
 
     def test_genesis_json_keeps_header_and_sets_times(self):
         base = json.loads((REPO / "genesis.json").read_text())
-        freeze = {"timestamp": 1000, "total_difficulty": "123456789012345678901234567890"}
+        freeze = {"timestamp": 1000, "block": 252, "total_difficulty": "123456789012345678901234567890"}
         out = chain_config.render_genesis(base, DEVNET_GENESIS, freeze, 2000, 12, "0x" + "42" * 20)
         self.assertEqual(out["alloc"], base["alloc"])
         self.assertEqual({k: v for k, v in out.items() if k != "config"}, {k: v for k, v in base.items() if k != "config"})
         cfg = out["config"]
         self.assertEqual(cfg["terminalTotalDifficulty"], 123456789012345678901234567890)
         self.assertEqual(cfg["shanghaiTime"], 2000 + 192)
+        self.assertEqual(cfg["mergeNetsplitBlock"], 253, "first PoS block, or geth 1.17 builds it as PoW")
         for key in ("cancunTime", "pragueTime", "osakaTime", "bpo1Time", "bpo2Time"):
             self.assertEqual(cfg[key], 2000 + 12 * 192)
         self.assertEqual(cfg["chainId"], 1912)
