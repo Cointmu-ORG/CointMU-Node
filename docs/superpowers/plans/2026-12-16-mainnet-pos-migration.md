@@ -132,8 +132,8 @@ Answers (Dec 17):
   host down, and Proxmox stops the guests within their timeouts). `pve-a` and `pve-c` have no NUT
   at all: on power loss `srv-a` and `srv-c` stop uncleanly. Guest shutdown timeouts: `srv-a`
   240 s, `srv-b` 240 s, telemetry VM 180 s, `srv-c` not set (180 s default, equal to its in-guest
-  `TimeoutStopSec`, so no margin). The guests have no `upsc`, so the preflight UPS check cannot
-  pass on any server today (section 2.2, O4).
+  `TimeoutStopSec`, so no margin). The guests have no `upsc`, so the preflight UPS check could not
+  pass on any server (fixed in `preflight.sh`, section 4.1; maintainer actions in section 2.2).
 - **Q-S7** The bot reads **`srv-c` :8585** (`srv-c`'s production node). The telemetry collector
   (`cointmu-chain-metrics`) runs on each server and reads that server's two geth on loopback;
   Alloy ships metrics and logs to the telemetry VM. The explorer is the 1.x app's Explorer page
@@ -149,13 +149,14 @@ Also checked:
 
 - **NTP:** synchronized on every server and on `pve-a`, `pve-b` and `pve-c` (chrony, offsets under
   2 ms; `pve-c` now uses the internal gateway, so the DNS problem seen on the devnet host is gone).
-  **No NTP fix is needed.** But `preflight.sh` finds no offset source on `srv-b` (an LXC has
-  neither `chronyc` nor `timesync-status`) and would fail there (O4).
+  **No NTP fix is needed.** `preflight.sh` found no offset source on `srv-b` (an LXC has neither
+  `chronyc` nor `timesync-status`); it now takes `pve-b`'s state from `HOST_NTP` (section 4.1).
 - **Resources against the plan:** free disk passes the 2.5 × datadir gate on all three by far.
   The plan had no RAM figure. `srv-b` has the least (6 GiB) and will run geth 1.17, a Lighthouse
-  supernode and a validator client. Rehearsal 1 records the peak memory of that stack (G2 log). If
-  it is above 4 GiB, `srv-b` gets more memory before Jan 5. Disk type: `srv-b` (HDD RAID) and
-  `srv-c` (single shared HDD) are the slow hosts for the upgrade (section 4.3).
+  `--supernode` (every data column) and a validator client. **`srv-b` gets at least 8 GiB before
+  Jan 5** (maintainer decision D16); Rehearsal 1 records the peak memory of that stack (G2) to
+  confirm it. Disk type: `srv-b` (HDD RAID) and `srv-c` (single shared HDD) are the slow hosts
+  for the upgrade (section 4.3).
 
 ### 2.1 Accounts
 
@@ -187,14 +188,15 @@ the maintainers move them to the treasury. The plan never signs with the treasur
 |---|---|---|
 | Dec 18–19 | Supply the deployer and treasury public addresses; set `DEPLOYER_ADDRESS` in `srv-c`'s `mainnet/config/host.env` | R1 setup checks its one deployer transaction against it |
 | **By Dec 21** | **Fund the deployer with 2,020 CMU** from the genesis allocation; read its balance on two servers | the Dec 22 R1 copy must hold it (R5, R25) |
+| Before Dec 22 | On `srv-c`'s `host.env`, set `UPS_OVERRIDE` (reason) because `pve-c` has no NUT yet. `preflight.sh` prints it as a WARN for Rehearsal 1 on `srv-c` only and refuses it after Dec 23 | R1 runs before NUT is on `pve-c`; R2 and the migration may not skip the UPS check (4.1) |
 | Dec 22 | Tell the bot's users, or point the bot at another server's :8585, while the R1 copy is taken | the bot reads `srv-c`'s node, which stops for the copy (Q-S7) |
 | Dec 23–31 | **Treasury transfer**, about 100,000 CMU, from the genesis allocation | before the R2 copy, so R2 rehearses the final balances; never after the freeze |
-| Before Jan 1 | **NUT on `pve-a` and `pve-c`**, and a UPS state the guests can read (today `upsd` on `pve-b` answers on localhost only and no guest has `upsc`) | UPS clean shutdown is required on all three (4.6.1); preflight fails without it |
+| Before Jan 1 | **NUT on `pve-a` and `pve-c`**. On each of the three Proxmox hosts, `upsd` listens on the LAN for its guest (today `pve-b`'s answers on localhost only). Each guest gets the NUT client only (`nut-client`) and `UPS_NAME=<ups>@<its Proxmox host>` in `host.env`. Then remove `srv-c`'s `UPS_OVERRIDE` | UPS clean shutdown is required on all three (4.6.1); preflight reads the UPS over the network (4.1) |
 | Before Jan 1 | `srv-c`: Proxmox shutdown timeout 240 s (as `srv-a`, `srv-b`) and start at boot. `srv-a`: enable the guest agent | clean stop and restart after boot (4.7 items 1 and 5) |
 | Before Jan 5 | Choose a second host for `srv-b`'s archive (for example `srv-a`) | the telemetry VM shares `srv-b`'s Proxmox host (Q-S5) |
-| After R1 (Dec 22–23) | If R1's peak memory of one server's stack is above 4 GiB, raise `srv-b`'s memory | `srv-b` has 6 GiB |
+| **Before Jan 5** | **Raise `srv-b`'s memory to at least 8 GiB** (Proxmox container memory) | Lighthouse `--supernode` on 6 GiB is too tight (D16) |
 | **Dec 29** | **Announce the end of outside mining** (section 4.11) | maintainer decision (D13) |
-| NTP | none: synchronized everywhere on Dec 17 | — |
+| Before each preflight on `srv-b` | Read `chronyc -c tracking` on `pve-b` and set `HOST_NTP="yes <offset_s> <UTC time>"` in `srv-b`'s `host.env` (counts 24 h) | an LXC cannot read its own offset (4.1) |
 | After relaunch | Move the deployer's remaining ~2,019 CMU to the treasury | the deployer's job is done |
 
 ## 3. Timeline
@@ -229,11 +231,16 @@ writes a timestamped log line `step=<name> start/end duration_s=` so Rehearsal 2
 
 `preflight.sh` (read-only) **fails** unless all of these hold:
 
-- NTP synchronized (`timedatectl` `NTPSynchronized=yes`, offset < 100 ms);
+- NTP synchronized, offset < 100 ms. On a VM: `timedatectl` `NTPSynchronized=yes` and the offset
+  from `chronyc` or `timesyncd`. In a container that has neither (`srv-b`): the Proxmox host's
+  state from `HOST_NTP` in `host.env`, read there by a maintainer less than 24 h before;
 - free disk ≥ 2.5 × datadir size;
 - the expected geth versions, and PM2/systemd state;
-- UPS: the host's NUT client reports the UPS (`upsc`), and the guest has a shutdown timeout ≥ the
-  measured clean stop time. Required on all three servers (section 4.6.1);
+- UPS: `upsc <ups>@<Proxmox host>` (`UPS_NAME`) reads the host's NUT server over the network and
+  reports on line; the guest needs only the NUT client. The guest has a shutdown timeout ≥ the
+  measured clean stop time. Required on all three servers (section 4.6.1). The one exception is
+  `UPS_OVERRIDE` in `host.env`: printed as a WARN, accepted only on `srv-c` for Rehearsal 1 (until
+  Dec 23), refused for Rehearsal 2 and the migration;
 - the alert cron of section 4.7 installed and its last run fresh (after genesis);
 - P2P firewall rules present;
 - the keyless-sender guard reports OK (section 4.5.1), until the freeze.
@@ -248,12 +255,20 @@ Order matters. Plain prose because a wrong order loses blocks:
    `verify-deposits.sh` reports all 63 deposits. Stop if any check fails.
 2. Stop RPC: the gateways stop forwarding to the 1912 nodes. They answer a fixed "migration"
    error, which plain nginx can do. From here on no user transaction can enter a server's txpool.
-3. Close P2P on every server to everything except the other servers (firewall). Outside miners
-   can no longer extend the servers' chain.
+3. Block all P2P from outside the three servers, on `srv-a`, `srv-b` and `srv-c` (firewall,
+   inbound and outbound, TCP and UDP, every geth P2P port). Outside 1.x nodes peer with the
+   servers, and some mine (Q-S4). Then drop the outside peers that are still connected and check,
+   on every geth process (local IPC, `admin.peers`), that each peer is another server process.
+   Record the head `H3` at this moment. From here outside miners cannot extend the servers' chain.
 4. Stop the server miners (`miner.stop()` via IPC, then the PM2 miner apps with the soft-shutdown).
+   Record the head `H4` at this moment.
 5. Wait 2 minutes. Read the head on every remaining server process (local IPC). All must report
    the same number and hash. That block is `N`. If they differ, wait for the mesh to agree; never
-   pick a block one server lacks.
+   pick a block one server lacks. Then check the etherbases: every block from `H3 + 1` to `N` has
+   a server etherbase, and `N = H4` (no block after the miners stopped). If a block after `H3`
+   comes from a non-server etherbase, an outside path is still open: stop, find and close it. Then
+   the maintainers set every server back to the last block before it (`debug_setHead`, as in
+   4.5.1 LOST option (a)), and repeat steps 3–5.
 6. Record, using geth 1.10.26 while it still reports it: `N`, `hash(N)`, `stateRoot(N)`,
    `timestamp(N)`, `totalDifficulty(N)`, `TD(N-1)`. From the deposit contract at `N`, record
    `get_deposit_count()` (must be 63), `get_deposit_root()` and its balance (must be 2,016 CMU).
@@ -727,7 +742,7 @@ Through the existing announcement feed, plus the channels the maintainers use:
 | Jan 2 | Reminder; transactions are refused after the freeze time; blocks mined after the freeze are discarded |
 | Jan 5 (freeze) | Chain paused at block `N`; balances stay visible; sends are refused until relaunch (the error reads "tx fee … exceeds the configured cap"); a send from the 1.x desktop app is lost; relaunch planned ~Jan 24 |
 | Weekly | Progress |
-| ~Jan 24 | Relaunch; update to app 2.0; what works in 1.x |
+| ~Jan 24 | Relaunch; update to app 2.0; what works in 1.x; CLI users set their RPC to a server address (below) |
 
 What 1.x users see Jan 5–24 (who reads what: Q-S2):
 
@@ -743,6 +758,18 @@ What 1.x users see Jan 5–24 (who reads what: Q-S2):
 After relaunch: the mobile app and a CLI with a server URL work for balances and sends. The 1.x
 desktop app and its local node do not, because geth 1.10.26 cannot follow PoS: its users move to
 app 2.0.
+
+**CLI users** (Q-S2): the CLI's default network `local` is the app's local node, which cannot
+follow the PoS chain. The relaunch announcement (~Jan 24) tells CLI users to point the CLI at a
+server RPC address that the announcement gives:
+
+```bash
+cmu network save <server RPC address from the announcement> --name cointmu
+cmu network use cointmu
+cmu network ping
+```
+
+The Dec 23 and Jan 2 messages say this is coming.
 
 ## 5. Rehearsals on `srv-c`
 
@@ -785,7 +812,7 @@ Rehearsal 1 (Dec 22) gates:
 | Gate | Question | If it fails |
 |---|---|---|
 | G1 | 1.17.11 opens the 1.10 datadir; `hash(N)`, `stateRoot(N)` and samples equal | export/import (G2) |
-| G2 | export/import time and result; peak memory of one server's stack (geth 1.17 + beacon node + one validator client) | if > 3 h on `srv-c`, plan Jan 5–12 around it; if the memory peak is > 4 GiB, `srv-b` gets more memory (section 2.2) |
+| G2 | export/import time and result; peak memory of one server's stack (geth 1.17 + beacon node `--supernode` + one validator client) | if > 3 h on `srv-c`, plan Jan 5–12 around it; if the memory peak does not fit in 8 GiB with room for the OS, raise `srv-b` further (D16) |
 | G3 | genesis tool builds a Bellatrix state on `N` from deposit logs | build it with `lcli` sub-commands or a small spec-based script; re-test before R2 |
 | G4 | EL accepts the new fork fields on the existing DB (`geth init`) | path B always |
 | G5 | first PoS block `N+1` produced; Shanghai at epoch 1; four keyless deploys; Cancun/Prague/Osaka at `E`; finality | fix config; re-run |
@@ -800,6 +827,16 @@ Rehearsal 1 (Dec 22) gates:
 Rehearsal 2 (Jan 1–3, fallback Jan 3–4) runs the final scripts end to end in the production order,
 every step timed. Its fresh copy contains the real deposit contract (R6) and no real deposit.
 Output: the step-time table that fixes the Jan 5–20 schedule, and a go/no-go.
+
+R2 also dry-runs freeze steps 3–5 (section 4.2) on `srv-a`, `srv-b` and `srv-c`, read-only:
+
+- print the firewall rules that would block P2P from outside the three servers;
+- list each geth process's peers and mark every peer that is not a server process;
+- read the etherbases of the last blocks and report any from a non-server etherbase.
+
+Nothing is applied on the production servers. The outside peers and blocks found go into the
+go/no-go. On the rehearsal copy, which never peers, step 3 is applied for real and the check of
+step 5 must pass.
 
 The rehearsal wipe follows directly: EL data, CL data, keys, slashing DB, rehearsal dirs, users and
 firewall rules of the rehearsal, checked by `rehearsal-wipe.sh --verify`. `srv-c` then creates its
@@ -864,6 +901,15 @@ Maintainer decisions (Dec 17):
 | D14 | The second, off-host backup copy goes to the telemetry VM |
 | D15 | Two new accounts: a deployer for the migration scripts, funded with only what the plan needs before Dec 22; a treasury of about 100,000 CMU, created and kept offline, never used by the plan |
 
+Maintainer decisions (Dec 18, after PR #15):
+
+| # | Decision |
+|---|---|
+| D16 | `srv-b` gets at least 8 GiB of memory before Jan 5 (Lighthouse `--supernode`); not conditional on R1 |
+| D17 | Freeze: all P2P from outside the three servers is blocked before `N` is chosen, and no block after the miners stop may come from a non-server etherbase; R2 dry-runs it |
+| D18 | `preflight.sh` reads NTP of a container from `HOST_NTP` and the UPS over the network; `UPS_OVERRIDE` only for R1 on `srv-c` |
+| D19 | The relaunch announcement tells CLI users to set their RPC to a server address |
+
 Still open:
 
 - **O1** `WITHDRAWAL_ADDRESS` and `DEPOSIT_FUNDERS`, due before Jan 1.
@@ -871,10 +917,11 @@ Still open:
   first among them the deployer and treasury addresses and the deployer funding by Dec 21.
 - **O3** First follow-up after the relaunch: a fourth validating server (host, date, funding of
   its deposits), so one server down no longer leaves the chain without a spare.
-- **O4** `preflight.sh` follow-ups found by the Dec 17 checks, before R2: the NTP check needs an
-  offset source on an LXC (`srv-b` has neither `chronyc` nor `timesync-status`), and the UPS check
-  runs `upsc` in the guest, which no server has and which `pve-b`'s localhost-only `upsd` would not
-  answer.
+- **O4** ~~`preflight.sh` NTP on an LXC and UPS from the guest~~: fixed before R1 (D18, section
+  4.1). Open on the maintainers' side: NUT, `upsd` on the LAN and `nut-client` in the guests
+  (section 2.2).
+- **O5** `freeze.sh`: the peer check and the etherbase check of freeze steps 3–5 (D17), and their
+  read-only dry run on the production servers, before R2.
 
 ## 8. Script layout (written Dec 19–21)
 

@@ -11,6 +11,10 @@ source "$(dirname "$0")/lib.sh"
 
 readonly GETH110_VERSION=1.10.26-stable
 readonly MAX_NTP_OFFSET_S=0.1
+readonly MAX_HOST_NTP_AGE_S=86400
+# Rehearsal 1 (Dec 22) is the only run allowed without a UPS reading (plan 4.1): UPS_OVERRIDE is
+# refused after this UTC day, so Rehearsal 2 and the migration cannot use it.
+readonly UPS_OVERRIDE_LAST_DAY=2026-12-23
 readonly PROD_DISK_FACTOR=2.5
 readonly ALERT_CRON=/etc/cron.d/cointmu-mainnet-alert
 readonly ALERT_STATE_DIR=/var/lib/cointmu-mainnet-alert
@@ -31,27 +35,54 @@ require_set PROD_USER PROD_DIR PROD_NODE_APP PROD_NODE_DATADIR PROD_GETH_BIN
 
 ok() { log "OK   $*"; }
 fail() { log "FAIL $*"; fails=$((fails + 1)); }
+warn() { log "WARN $*"; }
 
+# The offset in seconds from chronyc, else from timesyncd; empty when neither answers (an LXC).
 ntp_offset_s() {
-  if command -v chronyc > /dev/null; then
-    chronyc -c tracking | cut -d, -f5
-  else
-    timedatectl timesync-status 2> /dev/null | sed -n 's/^ *Offset: *\([-+0-9.]*\)\(us\|ms\|s\)$/\1 \2/p' |
-      awk '{ f = ($2 == "us") ? 1e-6 : ($2 == "ms") ? 1e-3 : 1; print $1 * f }'
-  fi
+  local offset=""
+  command -v chronyc > /dev/null && offset="$(chronyc -c tracking 2> /dev/null | cut -d, -f5 || true)"
+  [[ -n "$offset" ]] || offset="$(timedatectl timesync-status 2> /dev/null |
+    sed -n 's/^ *Offset: *\([-+0-9.]*\)\(us\|ms\|s\)$/\1 \2/p' |
+    awk '{ f = ($2 == "us") ? 1e-6 : ($2 == "ms") ? 1e-3 : 1; print $1 * f }' || true)"
+  printf '%s' "$offset"
+}
+
+offset_within_limit() {
+  [[ "$1" =~ ^[-+]?[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?$ ]] &&
+    awk -v o="$1" -v m="$MAX_NTP_OFFSET_S" 'BEGIN { exit !(o < m && -o < m) }'
+}
+
+# A container runs on the Proxmox host's clock and usually cannot read an offset. HOST_NTP in
+# host.env carries the host's state, "yes <offset_s> <UTC time read>", read there by a maintainer
+# with `chronyc -c tracking` before the run; it counts for 24 h.
+check_host_ntp() {
+  local synced="" offset="" at="" at_s
+  read -r synced offset at <<< "${HOST_NTP:-}"
+  [[ -n "$at" ]] || {
+    fail "NTP: container without its own clock source; set HOST_NTP=\"yes <offset_s> <UTC time>\" in host.env from 'chronyc -c tracking' on the Proxmox host"
+    return
+  }
+  at_s="$(date -u -d "$at" +%s 2> /dev/null)" || { fail "NTP: HOST_NTP time '$at' is not a date"; return; }
+  (($(date -u +%s) - at_s <= MAX_HOST_NTP_AGE_S && at_s <= $(date -u +%s))) ||
+    { fail "NTP: HOST_NTP was read at $at, not within the last 24 h: read the Proxmox host again"; return; }
+  [[ "$synced" == yes ]] || { fail "NTP: the Proxmox host is not synchronized (HOST_NTP='$HOST_NTP')"; return; }
+  offset_within_limit "$offset" ||
+    { fail "NTP: the Proxmox host's offset '${offset}' s is not within ${MAX_NTP_OFFSET_S}s (HOST_NTP)"; return; }
+  ok "NTP: container on the Proxmox host's clock, synchronized, offset ${offset}s (HOST_NTP, read $at)"
 }
 
 check_ntp() {
   local synced offset
+  offset="$(ntp_offset_s)"
+  if [[ -z "$offset" ]]; then
+    if systemd-detect-virt --container --quiet 2> /dev/null; then check_host_ntp; else
+      fail "NTP offset unknown: neither chronyc nor timesyncd answers; enable one of them"; fi
+    return
+  fi
   synced="$(timedatectl show -p NTPSynchronized --value 2> /dev/null || true)"
   [[ "$synced" == yes ]] || { fail "NTP not synchronized (timedatectl NTPSynchronized=$synced)"; return; }
-  offset="$(ntp_offset_s || true)"
-  [[ -n "$offset" ]] || { fail "NTP offset unknown (no chronyc, no timesync-status)"; return; }
-  if awk -v o="$offset" -v m="$MAX_NTP_OFFSET_S" 'BEGIN { exit !(o < m && -o < m) }'; then
-    ok "NTP synchronized, offset ${offset}s"
-  else
-    fail "NTP offset ${offset}s exceeds ${MAX_NTP_OFFSET_S}s"
-  fi
+  if offset_within_limit "$offset"; then ok "NTP synchronized, offset ${offset}s"; else
+    fail "NTP offset ${offset}s exceeds ${MAX_NTP_OFFSET_S}s"; fi
 }
 
 check_disk() {
@@ -76,11 +107,27 @@ print(" ".join(f"{n}={s}" for n, s in sorted(apps.items())))' || true)"
   [[ " $status " == *" $PROD_NODE_APP=online "* ]] && ok "PM2: $status" || fail "PM2: $PROD_NODE_APP not online ($status)"
 }
 
-check_ups() {
+# UPS state from the Proxmox host's NUT server over the network (UPS_NAME=<ups>@<host>, NUT client
+# only in the guest), or UPS_OVERRIDE where the host has no NUT yet: Rehearsal 1 on srv-c only.
+check_ups_state() {
   local ups_status
+  if [[ -n "${UPS_OVERRIDE:-}" ]]; then
+    if [[ "$SERVER_LABEL" == "$REHEARSAL_LABEL" && ! "$(date -u +%F)" > "$UPS_OVERRIDE_LAST_DAY" ]]; then
+      warn "UPS NOT CHECKED: UPS_OVERRIDE='$UPS_OVERRIDE' (host.env). Allowed for Rehearsal 1 on $REHEARSAL_LABEL until $UPS_OVERRIDE_LAST_DAY only; never for Rehearsal 2 or the migration"
+    else
+      fail "UPS_OVERRIDE is set, but it is allowed only for Rehearsal 1 on $REHEARSAL_LABEL until $UPS_OVERRIDE_LAST_DAY: install NUT on the Proxmox host, set UPS_NAME and remove UPS_OVERRIDE"
+    fi
+    return
+  fi
+  command -v upsc > /dev/null || { fail "UPS: upsc missing: install the NUT client only (apt install nut-client)"; return; }
   ups_status="$(upsc "${UPS_NAME:-}" ups.status 2> /dev/null || true)"
-  [[ "$ups_status" == OL* ]] && ok "UPS ${UPS_NAME} on line ($ups_status)" ||
-    fail "UPS: upsc '${UPS_NAME:-}' gives '$ups_status' (need OL; set UPS_NAME in host.env)"
+  if [[ "$ups_status" == OL* ]]; then ok "UPS ${UPS_NAME} on line ($ups_status)"; else
+    fail "UPS: upsc '${UPS_NAME:-}' gives '$ups_status' (need OL; UPS_NAME=<ups>@<Proxmox host> in host.env, and upsd there must listen on the LAN)"
+  fi
+}
+
+check_ups() {
+  check_ups_state
   if [[ -n "${GUEST_SHUTDOWN_TIMEOUT_S:-}" && -n "${CLEAN_STOP_S:-}" ]] &&
     ((GUEST_SHUTDOWN_TIMEOUT_S >= CLEAN_STOP_S)); then
     ok "guest shutdown timeout ${GUEST_SHUTDOWN_TIMEOUT_S}s >= clean stop ${CLEAN_STOP_S}s"
