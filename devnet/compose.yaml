@@ -127,6 +127,14 @@ services:
     depends_on:
       geth:
         condition: service_started
+    # Trusts the devnet Nimbus (--trusted-peers), so peer scoring never bans it. While Nimbus
+    # catches up, its database writes stall this HDD host for 20-30 s; Lighthouse then scored it
+    # out and kept the ban for 12 h, so Nimbus got one sync batch every 12 h and never caught up.
+    # dc() in scripts/lib.sh sets NIMBUS_PEER_ID. Empty (no Nimbus network key yet, first start):
+    # the flag is left out, because Lighthouse refuses an empty --trusted-peers.
+    entrypoint: ["sh", "-c", 'exec "$$@" $${NIMBUS_PEER_ID:+--trusted-peers=$$NIMBUS_PEER_ID}', "sh"]
+    environment:
+      NIMBUS_PEER_ID: ${NIMBUS_PEER_ID:-}
     command:
       - lighthouse
       - bn
