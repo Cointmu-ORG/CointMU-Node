@@ -29,7 +29,8 @@ done
 require_root
 require_rehearsal_host
 start_run_log "$REHEARSAL_LOG_DIR"
-[[ -s "$REHEARSAL_DIR/state/freeze.json" ]] || die "no freeze.json: run freeze.sh --rehearsal first"
+[[ -s "$REHEARSAL_DIR/state/freeze.json" ]] || dry_without "$REHEARSAL_DIR/state/freeze.json" freeze.sh ||
+  die "no freeze.json: run freeze.sh --rehearsal first"
 ! r_running el110 || die "geth 1.10.26 on the copy still runs: the copy is not frozen"
 
 copy_frozen() {
@@ -44,7 +45,7 @@ ro_up() { [[ "$(rpc "$(r_url "$R_RO_HTTP_PORT")" eth_chainId 2> /dev/null)" == "
 
 start_ro() {
   r_running ro && { log "read-only node already runs"; return; }
-  docker rm "${R_CONTAINER_PREFIX}ro" > /dev/null 2>&1 || true
+  r_remove_stopped ro
   r_container ro "$GETH110_IMAGE" --stop-timeout "$STOP_TIMEOUT_SECONDS" -v "$RO_DIR:/data" -- \
     --datadir /data --networkid 1912 --syncmode full \
     --nodiscover --maxpeers 0 --netrestrict 127.0.0.1/32 --port "$R_RO_P2P_PORT" \

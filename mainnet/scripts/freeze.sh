@@ -32,6 +32,10 @@ done
 require_root
 require_rehearsal_host
 start_run_log "$REHEARSAL_LOG_DIR"
+if dry_without "$STATE_DIR/deposit-contract.env" deploy-deposit.sh; then
+  log "DRY-RUN: stop the miner on the copy, N = its head after ${FREEZE_SETTLE_SECONDS}s, freeze.json, balances-N.json, stop geth"
+  exit 0
+fi
 # shellcheck source=/dev/null
 source "$STATE_DIR/deposit-contract.env" || die "no deposit contract recorded"
 # shellcheck source=/dev/null

@@ -73,7 +73,36 @@ step() {
   ((status == 0)) || die "step $name failed (exit $status)"
 }
 
-require_root() { [[ $EUID -eq 0 ]] || die "run as root (sudo): it needs the root-only secrets dir"; }
+# require_root : a real run needs root. --dry-run may go without, but then sees less.
+require_root() {
+  [[ $EUID -ne 0 ]] || return 0
+  ((DRY_RUN)) || die "run as root (sudo): it needs the root-only secrets dir"
+  warn "--dry-run without root: root-only state and the production user's PM2 are not visible"
+}
+
+# dry_without <file> <script that writes it> : true under --dry-run while an earlier step's output
+# does not exist yet (nothing has run). The caller then goes on with placeholders or stops there.
+dry_without() {
+  ((DRY_RUN)) && [[ ! -s "$1" ]] || return 1
+  log "DRY-RUN: $1 is not there yet ($2 writes it)"
+}
+
+# as_prod <shell command> : as the production user, with that user's HOME and PROD_PATH. The kit
+# installs pm2 and node through nvm, which a non-interactive shell does not have on its PATH.
+as_prod() {
+  local home
+  home="$(getent passwd "$PROD_USER" | cut -d: -f6)"
+  runuser -u "$PROD_USER" -- env HOME="$home" PATH="$PROD_PATH:/usr/local/bin:/usr/bin:/bin" \
+    bash -c "cd && $1"
+}
+
+# prod_apps : "<name>=<status> ..." of the production user's PM2 apps; fails when PM2 does not answer.
+prod_apps() {
+  as_prod 'pm2 jlist' 2> /dev/null | python3 -I -c '
+import json, sys
+apps = {a["name"]: a["pm2_env"]["status"] for a in json.load(sys.stdin)}
+print(" ".join(f"{n}={s}" for n, s in sorted(apps.items())))' 2> /dev/null
+}
 
 # require_set <VAR>... : refuse when a required input is empty.
 require_set() {
@@ -115,6 +144,14 @@ print(v if isinstance(v, str) else json.dumps(v))
 ' "$reply"
 }
 
+# is_host_ipv4 <address> : one plain IPv4 host address that can be another machine.
+is_host_ipv4() {
+  python3 -I -c '
+import ipaddress, sys
+a = ipaddress.IPv4Address(sys.argv[1])
+sys.exit(a.is_loopback or a.is_unspecified or a.is_multicast or a.is_link_local or a == ipaddress.IPv4Address("255.255.255.255"))' "$1" 2> /dev/null
+}
+
 hex_to_dec() { python3 -I -c 'import sys; print(int(sys.argv[1], 16))' "$1"; }
 
 # wait_until <timeout s> <poll s> <what> <command...> : polls until the command succeeds.
@@ -146,6 +183,9 @@ r_container() {
     --log-opt max-size=50m --log-opt max-file=5 "${docker_args[@]}" "$image" "$@" > /dev/null
 }
 
+# r_remove_stopped <name suffix> : makes way for a new container of that name.
+r_remove_stopped() { ((DRY_RUN)) || docker rm "$R_CONTAINER_PREFIX$1" > /dev/null 2>&1 || true; }
+
 r_running() { [[ "$(docker inspect -f '{{.State.Running}}' "$R_CONTAINER_PREFIX$1" 2> /dev/null)" == true ]]; }
 
 # Fees of every throwaway-key transaction. The max fee is explicit: on a chain with a near-zero
@@ -166,7 +206,13 @@ cast_send() {
   printf '%s\n' "$out"
 }
 
-throwaway_address() { cat "$REHEARSAL_SECRETS_DIR/throwaway-address.txt"; }
+# Exists while the G12 window is open (g12-window.sh): one outside machine may reach bn-b.
+readonly G12_MARKER="$REHEARSAL_DIR/state/g12.open"
+
+throwaway_address() {
+  local file="$REHEARSAL_SECRETS_DIR/throwaway-address.txt"
+  if ((DRY_RUN)) && [[ ! -s "$file" ]]; then echo "<throwaway address>"; else cat "$file"; fi
+}
 
 # require_rehearsal_host : the rehearsal-only refusal (plan section 5). Refuses unless this host is
 # srv-c by label, host name and machine id; when a bootnode runs here; when a rehearsal container
@@ -175,6 +221,7 @@ throwaway_address() { cat "$REHEARSAL_SECRETS_DIR/throwaway-address.txt"; }
 # rehearsal beacon node on loopback.
 require_rehearsal_host() {
   require_rehearsal_identity
+  [[ ! -e "$G12_MARKER" ]] || die "the G12 window is open: run g12-window.sh close first"
   ! pgrep -x bootnode > /dev/null || die "a bootnode process runs on this host"
   local found
   found="$(find "$REHEARSAL_DIR" \( -name static-nodes.json -o -name trusted-nodes.json \) \
@@ -225,10 +272,11 @@ check_peer_flags() {
 # The rehearsal beacon nodes: container suffix and HTTP port.
 rehearsal_bns() { printf '%s %s\n' bn "$R_BN_HTTP_PORT" bn-b "$R_BN2_HTTP_PORT"; }
 
-# check_bn_peers : a running rehearsal beacon node may peer only with another running rehearsal
-# beacon node, over loopback (maintainer rule: no peer outside srv-c).
+# check_bn_peers [test machine IPv4] : a running rehearsal beacon node may peer only with another
+# running rehearsal beacon node, over loopback (maintainer rule: no peer outside srv-c). Only
+# g12-window.sh passes an address, while its window is open: one peer from there (gate G12).
 check_bn_peers() {
-  local name port id ids="" peers
+  local name port id ids="" peers test_machine="${1:-}"
   while read -r name port; do
     r_running "$name" || continue
     id="$(bn_get "$(r_url "$port")" /eth/v1/node/identity | json_get data.peer_id)" ||
@@ -244,9 +292,13 @@ import json, sys
 allowed = set(sys.argv[1].split())
 bad = [(p["peer_id"], str(p.get("last_seen_p2p_address"))) for p in json.load(sys.stdin)["data"]]
 bad = [(i, a) for i, a in bad if i not in allowed or not a.startswith("/ip4/127.0.0.1/")]
+if sys.argv[2]:
+    outside = [(i, a) for i, a in bad if a.startswith("/ip4/" + sys.argv[2] + "/")]
+    # One machine only: the address may be a gateway that others share.
+    bad = [p for p in bad if p not in outside[:1]]
 for i, a in bad:
     print("peer " + i + " at " + a, file=sys.stderr)
-sys.exit(1 if bad else 0)' "$ids" <<< "$peers" ||
+sys.exit(1 if bad else 0)' "$ids" "$test_machine" <<< "$peers" ||
       die "rehearsal beacon node $name has a peer that is not a rehearsal beacon node on loopback"
   done < <(rehearsal_bns)
 }

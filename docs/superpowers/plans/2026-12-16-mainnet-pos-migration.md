@@ -661,7 +661,7 @@ Required on `srv-a`, `srv-b` and `srv-c` (section 4.6.1):
 
    Check per server: `/eth/v1/node/identity` lists `/ip4/<host IP>/tcp/<port>` and
    `/ip4/<host IP>/udp/<port>`, and `/lighthouse/custody/info` shows `custody_group_count` 128
-   and `earliest_custodied_data_column_slot` 0. `BOOTNODE_ENR` lists all three beacon ENRs.
+   and `earliest_custodied_data_column_slot` not after the first slot of `E`. `BOOTNODE_ENR` lists all three beacon ENRs.
 
 ### 4.8 Gateways, explorer, bot, telemetry (item 8)
 
@@ -822,7 +822,7 @@ Rehearsal 1 (Dec 22) gates:
 | G9 | a fresh node syncs the whole chain from the rehearsal node (checkpoint + EL backfill), as later servers will | ship datadir copies to new servers |
 | G10 | read-only node: reads answer at `N`; sends refused by `--rpc.txfeecap`; no peers | fix the node flags before Jan 5 |
 | G11 | stop one 21-validator client: finality holds with the other 42 attesting (exactly 2/3); then disable one more validator in a running client (Lighthouse VC API, `enabled: false`): finality stops; re-enable and restart: finality resumes | if finality does not hold at 42/63, the margin of section 4.6.1 is wrong: stop and re-plan the count before any real deposit |
-| G12 | after `E` (Osaka): an outside keyless Nimbus (no validator keys, the rehearsal `config.yaml` and `genesis.ssz`) syncs to the head from a recent finalized checkpoint (`--external-beacon-api-url` + `--trusted-block-root`, as the app does), peering only through the rehearsal beacon nodes' ENRs. The rehearsal beacons run with the section 4.7 item 7 flags; `/lighthouse/custody/info` shows 128 groups from slot 0. For this gate only, the rehearsal P2P firewall lets in the one maintainer test machine, never `srv-a`/`srv-b`; the rule is removed afterwards and checked by `rehearsal-wipe.sh --verify` | fix the beacon flags or firewall and re-run before R2; production must not relaunch with app full mode unable to sync |
+| G12 | after `E` (Osaka): an outside keyless Nimbus (no validator keys, the rehearsal `config.yaml` and `genesis.ssz`) syncs to the head from a recent finalized checkpoint (`--external-beacon-api-url` + `--trusted-block-root`, as the app does), peering only through the rehearsal beacon nodes' ENRs. The rehearsal beacons run with the section 4.7 item 7 flags; `/lighthouse/custody/info` shows 128 groups from the first slot of `E` or earlier (columns exist only from Fulu on). For this gate only, the rehearsal P2P firewall lets in the one maintainer test machine, never `srv-a`/`srv-b`; the rule is removed afterwards and checked by `rehearsal-wipe.sh --verify` | fix the beacon flags or firewall and re-run before R2; production must not relaunch with app full mode unable to sync |
 
 Rehearsal 2 (Jan 1–3, fallback Jan 3–4) runs the final scripts end to end in the production order,
 every step timed. Its fresh copy contains the real deposit contract (R6) and no real deposit.

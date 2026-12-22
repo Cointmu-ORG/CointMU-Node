@@ -61,7 +61,8 @@ remind_self_tx() {
 
 restart_prod_miner() {
   ((restart_miner)) || { log "production miner left as it is (add --restart-prod-miner to start it)"; return; }
-  run runuser -u "$PROD_USER" -- bash -lc "pm2 start '$PROD_MINER_APP' > /dev/null"
+  require_set PROD_USER PROD_PATH PROD_MINER_APP
+  run as_prod "pm2 start '$PROD_MINER_APP' > /dev/null"
 }
 
 remove_containers() {
@@ -82,6 +83,7 @@ remove_files() {
       -print -quit 2> /dev/null || true)"
     [[ -z "$leftover" ]] || die "file of $REHEARSAL_USER outside $REHEARSAL_DIR: $leftover (check by hand)"
   fi
+  run rm -f "$R_G12_BUNDLE"
   for dir in "$REHEARSAL_DIR" "$REHEARSAL_SECRETS_DIR"; do
     safe_path "$dir"
     [[ -e "$dir" ]] && run rm -rf --one-file-system -- "$dir"
@@ -99,7 +101,7 @@ remove_user_and_firewall() {
 verify() {
   local left=0 chain ipt uid found
   [[ -z "$(r_containers)" ]] || { log "LEFT: containers $(r_containers | tr '\n' ' ')"; left=1; }
-  for found in "$REHEARSAL_DIR" "$REHEARSAL_SECRETS_DIR"; do
+  for found in "$REHEARSAL_DIR" "$REHEARSAL_SECRETS_DIR" "$R_G12_BUNDLE"; do
     [[ ! -e "$found" ]] || { log "LEFT: $found"; left=1; }
   done
   ! id "$REHEARSAL_USER" > /dev/null 2>&1 || { log "LEFT: user $REHEARSAL_USER"; left=1; }

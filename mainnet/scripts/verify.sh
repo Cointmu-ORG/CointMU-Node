@@ -30,6 +30,10 @@ done
 require_root
 require_rehearsal_host
 start_run_log "$REHEARSAL_LOG_DIR"
+if ((DRY_RUN)) && ! r_running el117; then
+  log "DRY-RUN: geth 1.17 does not run yet (start.sh starts it); then read finality, balances, supply$( ((after_e)) && echo ', forks at E' || true)"
+  exit 0
+fi
 el_url="$(r_url "$R_EL117_HTTP_PORT")" bn_url="$(r_url "$R_BN_HTTP_PORT")" bn2_url="$(r_url "$R_BN2_HTTP_PORT")"
 freeze="$STATE_DIR/freeze.json"
 count="$MIN_GENESIS_ACTIVE_VALIDATOR_COUNT"

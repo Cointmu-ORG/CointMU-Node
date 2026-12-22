@@ -52,6 +52,10 @@ else
   fork_version="$GENESIS_FORK_VERSION" bellatrix_version="$BELLATRIX_FORK_VERSION"
   window=(--e-window "$E_WINDOW_START" "$E_WINDOW_END")
 fi
+if ((rehearsal)) && dry_without "$state_dir/freeze.json" freeze.sh; then
+  log "DRY-RUN: render the $kind chain config: genesis ${delay}s after the render, E=$e_epoch, into $out"
+  exit 0
+fi
 require_set state_dir url genesis_time e_epoch delay
 [[ "$genesis_time" =~ ^[0-9]+$ && "$e_epoch" =~ ^[0-9]+$ ]] || die "genesis time and E must be numbers"
 freeze="$state_dir/freeze.json"

@@ -2,12 +2,15 @@
 
 The plan is [`docs/superpowers/plans/2026-12-16-mainnet-pos-migration.md`](../docs/superpowers/plans/2026-12-16-mainnet-pos-migration.md)
 (revision 4: 63 validators, 21 on each of `srv-a`, `srv-b`, `srv-c`). This directory holds the
-scripts for **Rehearsal 1** (Dec 22, on `srv-c`). The production modes (Jan 5–24) come with the
+scripts for **Rehearsal 1** (Dec 23 UTC, on `srv-c`). The production modes (Jan 5–24) come with the
 Rehearsal 2 scripts; where a script already has one, it says so in its header.
 
 ## Rules every script follows
 
 - `--dry-run` prints each command that changes something instead of running it. Reads still run.
+  Before an earlier step has run, it says which file is missing and which script writes it, and
+  goes on with placeholders or stops there with exit 0. Run it as root: without root it cannot see
+  root-only state or the production user's PM2, and says so.
 - A script refuses to start without its required inputs (host settings, addresses, earlier steps).
 - Each step logs `step=<name> start` and `step=<name> end status=ok|fail duration_s=N` with a UTC
   timestamp, to stderr and to `$REHEARSAL_LOG_DIR/<script>-<stamp>.log`. These lines are the
@@ -21,7 +24,8 @@ Rehearsal 2 scripts; where a script already has one, it says so in its header.
   - a rehearsal container has bootnode or static-peer flags, or a beacon boot node that is not a
     127.0.0.1 multiaddr (ENRs are refused);
   - a rehearsal execution node has any peer;
-  - a rehearsal beacon node has a peer other than the other rehearsal beacon node on loopback.
+  - a rehearsal beacon node has a peer other than the other rehearsal beacon node on loopback;
+  - the G12 window is open (only `g12-window.sh` and the wipe run then).
 - Tracked files hold no internal addresses. Host-only values go in `config/host.env` and
   `config/deposits.env` (gitignored; copy the `.example` files).
 
@@ -54,18 +58,19 @@ that. The script refuses when Docker is already there from another source or at 
 | `host/install-docker.sh` | the Docker host prerequisite |
 | `host/rehearsal-fw.sh` | iptables/ip6tables isolation of the rehearsal user |
 | `scripts/` | the steps below; `lib.sh` is shared |
+| `test-machine/g12-nimbus.sh` | gate G12 on the test machine: the outside, keyless Nimbus |
 | `scripts/py/` | standard-library helpers (keccak, RLP, deposits, chain config, BeaconState patch, balance sample) |
-| `test/` | offline tests: `test_py.py` and `test-scripts.sh` (fake RPC, stub docker) |
+| `test/` | offline tests: `test_py.py` and `test-scripts.sh`, `test-g12.sh` (fake RPC, stub docker and iptables) |
 | `guard/` | keyless-sender guard (PR #9) |
 
-## Rehearsal 1 runbook (srv-c, Dec 22)
+## Rehearsal 1 runbook (srv-c, Dec 23 UTC)
 
 Run as root on `srv-c`. Each command takes `--dry-run`; run it that way first. The gates are
 those of plan section 5.
 
 | # | Command | Plan | Gate |
 |---|---|---|---|
-| 0 | `host/install-docker.sh` (once, before Dec 22) | — | — |
+| 0 | `host/install-docker.sh` (once, before Rehearsal 1) | — | — |
 | 1 | `scripts/preflight.sh --rehearsal` | 4.1 | — |
 | 2 | `scripts/rehearsal-setup.sh` (images, user and dirs, firewall, stop the production miner, copy, throwaway key, start 1.10.26 on the copy) | 5 setup | — |
 | 3 | `scripts/rehearsal-setup.sh --deployer-tx FILE` (the one signed deployer transfer, R5) | 5 | — |
@@ -82,19 +87,40 @@ those of plan section 5.
 | 14 | `scripts/deploy-system.sh --rehearsal` (after epoch 1, before `E`) | 4.5 | G5 |
 | 15 | `scripts/verify.sh --rehearsal`, again with `--after-e` after epoch `E` | 4.9 | G5 |
 | 16 | `scripts/rehearsal-margin.sh` | 4.6.1 | G11 |
-| 17 | G6, G7, G9 by hand (see the PR checklist) | 4.6, 4.9 | G6, G7, G9 |
-| 18 | `scripts/rehearsal-wipe.sh --yes --restart-prod-miner`, then `scripts/rehearsal-wipe.sh --verify` | 5 | — |
+| 17 | `scripts/g12-window.sh open`, `test-machine/g12-nimbus.sh` on the test machine, `scripts/g12-window.sh close` (below) | 4.7 | G12 |
+| 18 | G6, G7, G9 by hand (see the PR checklist) | 4.6, 4.9 | G6, G7, G9 |
+| 19 | `scripts/rehearsal-wipe.sh --yes --restart-prod-miner`, then `scripts/rehearsal-wipe.sh --verify` | 5 | — |
 
-After step 18 the maintainers send one self-transaction from the deployer on real 1912 with the
+After step 19 the maintainers send one self-transaction from the deployer on real 1912 with the
 nonce in `state/deployer-nonce` (archived by the wipe), so the rehearsal transfer can never be
 replayed there (R5).
+
+### Step 3: signing the deployer transfer
+
+Step 2 ends with a `TO SIGN` line: recipient (the throwaway address), value (exactly
+`R_DEPLOYER_TRANSFER_WEI`, 2,018 CMU), nonce (the deployer's, read from the copy) and chain id
+1912. The maintainers sign exactly that in their own wallet, **without broadcasting it**, with gas
+limit 21000 and a legacy gas price of 3 gwei, and give only the raw signed transaction (`0x…`).
+A wallet that can only "send" must not be used: it would send to real 1912.
+
+### Step 17: the G12 window
+
+1. Set `G12_TEST_MACHINE` in `host.env` to the address `srv-c` sees, read on the day from an SSH
+   session of the test machine: `echo "${SSH_CONNECTION%% *}"`. Behind a NAT gateway this is the
+   gateway's address, which other machines share: `g12-window.sh check` then still allows only one
+   outside peer. Keep the window short.
+2. `scripts/g12-window.sh open`. It needs finality past `E`, about 50 minutes after genesis (`E` = 12).
+3. On the test machine, follow the header of `test-machine/g12-nimbus.sh`. During the sync, run
+   `scripts/g12-window.sh check` on `srv-c`.
+4. `scripts/g12-window.sh close`, also when the test failed.
 
 ## Tests
 
 ```sh
 python3 -I mainnet/test/test_py.py
 mainnet/test/test-scripts.sh
+mainnet/test/test-g12.sh
 git ls-files -z '*.sh' | xargs -0 shellcheck -x --source-path=SCRIPTDIR --severity=warning
 ```
 
-No test needs root, Docker or a network beyond 127.0.0.1. CI runs all three.
+No test needs root, Docker or a network beyond 127.0.0.1. CI runs all of them.

@@ -36,13 +36,28 @@ done
 require_root
 require_rehearsal_host
 start_run_log "$REHEARSAL_LOG_DIR"
-[[ -s "$STATE_DIR/freeze.json" && -s "$CC_DIR/genesis.json" ]] || die "run freeze.sh and render-chain-config.sh first"
-(cd "$CC_DIR" && grep -E '^[0-9a-f]{64} ' pins.txt | sha256sum --quiet -c) || die "chain config differs from its pins"
+if dry_without "$STATE_DIR/freeze.json" freeze.sh || dry_without "$CC_DIR/pins.txt" render-chain-config.sh; then
+  n="<N>"
+else
+  [[ -s "$STATE_DIR/freeze.json" && -s "$CC_DIR/genesis.json" ]] || die "run freeze.sh and render-chain-config.sh first"
+  (cd "$CC_DIR" && grep -E '^[0-9a-f]{64} ' pins.txt | sha256sum --quiet -c) || die "chain config differs from its pins"
+  n="$(json_get block < "$STATE_DIR/freeze.json")"
+fi
 ! r_running el110 || die "geth 1.10.26 on the copy runs: it is not frozen"
 ! r_running el117 && ! r_running el117-b || die "geth 1.17 already runs (start.sh): stop it before re-checking an upgrade"
 target="$REHEARSAL_DIR/el117-$path"
-n="$(json_get block < "$STATE_DIR/freeze.json")"
 url="$(r_url "$R_EL117_HTTP_PORT")"
+
+# io_limit_args : docker flags that cap the export and import on the disk under REHEARSAL_DIR (R11:
+# srv-c shares one disk with the other guests of its Proxmox host). One flag per line.
+io_limit_args() {
+  local device flag
+  device="$(findmnt -no SOURCE -T "$(dirname "$REHEARSAL_DIR")")"
+  [[ -b "$device" ]] || die "no block device under $REHEARSAL_DIR ('$device'): the IO limit (R11) needs one"
+  for flag in read write; do
+    printf '%s\n' "--device-$flag-bps=$device:$R_IMPORT_IO_BPS" "--device-$flag-iops=$device:$R_IMPORT_IOPS"
+  done
+}
 
 as_rehearsal() { docker run --rm --user "$(r_uid):$(r_gid)" --network none "$@"; }
 
@@ -57,25 +72,27 @@ geth_init() {
 }
 
 export_import() {
-  local rlp="$REHEARSAL_DIR/export/chain-0-$n.rlp"
+  local rlp="$REHEARSAL_DIR/export/chain-0-$n.rlp" limits io
+  limits="$(io_limit_args)"
+  mapfile -t io <<< "$limits"
   run install -d -m 750 -o "$REHEARSAL_USER" -g "$REHEARSAL_USER" "$REHEARSAL_DIR/export" "$target"
   if [[ ! -s "$rlp.sha256" ]]; then
     # Read-write: geth takes its LOCK file even to export. Only 1.10.26, the version that wrote
     # the datadir, opens it here (R10 keeps 1.17 off it).
-    run as_rehearsal -v "$FROZEN_DIR:/data" -v "$REHEARSAL_DIR/export:/out" "$GETH110_IMAGE" \
+    run as_rehearsal "${io[@]}" -v "$FROZEN_DIR:/data" -v "$REHEARSAL_DIR/export:/out" "$GETH110_IMAGE" \
       export --datadir /data "/out/$(basename "$rlp")" 0 "$n"
     ((DRY_RUN)) || sha256sum "$rlp" > "$rlp.sha256"
   fi
   ((DRY_RUN)) || sha256sum --quiet -c "$rlp.sha256"
   geth_init
-  run as_rehearsal -v "$target:/data" -v "$REHEARSAL_DIR/export:/in:ro" "$GETH_IMAGE" \
+  run as_rehearsal "${io[@]}" -v "$target:/data" -v "$REHEARSAL_DIR/export:/in:ro" "$GETH_IMAGE" \
     import --datadir /data "/in/$(basename "$rlp")"
 }
 
 el117_up() { [[ "$(rpc "$url" eth_chainId 2> /dev/null)" == "$CHAIN_ID_1912" ]]; }
 
 start_check_node() {
-  docker rm "${R_CONTAINER_PREFIX}el117-check" > /dev/null 2>&1 || true
+  r_remove_stopped el117-check
   r_container el117-check "$GETH_IMAGE" --stop-timeout "$STOP_TIMEOUT_SECONDS" -v "$target:/data" -- \
     --datadir /data --networkid 1912 --syncmode full --history.chain all \
     --nodiscover --maxpeers 0 --netrestrict 127.0.0.1/32 --port "$R_EL117_P2P_PORT" \

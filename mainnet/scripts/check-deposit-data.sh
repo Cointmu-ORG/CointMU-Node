@@ -31,6 +31,11 @@ if ((rehearsal)); then
   require_root
   require_rehearsal_host
   start_run_log "$REHEARSAL_LOG_DIR"
+  for set in $R_KEY_SETS; do
+    dry_without "$REHEARSAL_DIR/state/deposits-$set.json" init-validator-keys.sh || continue
+    log "DRY-RUN: check the deposit data of sets $R_KEY_SETS ($R_KEYS_PER_SET each) and record it"
+    exit 0
+  done
   # shellcheck source=/dev/null
   source "$REHEARSAL_DIR/state/deposits.env" || die "no rehearsal deposits.env: run rehearsal-setup.sh"
   state_dir="$REHEARSAL_DIR/state" fork_version="$R_GENESIS_FORK_VERSION" per_file="$R_KEYS_PER_SET"
