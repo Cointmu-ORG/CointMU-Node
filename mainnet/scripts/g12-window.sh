@@ -143,6 +143,7 @@ case "$action" in
     ((DRY_RUN)) || trap on_open_failed EXIT
     open_window
     trap - EXIT
+    ((!DRY_RUN)) || { log "DRY-RUN: nothing opened"; exit 0; }
     log "G12 window OPEN for $G12_TEST_MACHINE. On the test machine run test-machine/g12-nimbus.sh, then here: $0 close"
     ;;
   check)
@@ -154,6 +155,7 @@ case "$action" in
     ;;
   close)
     close_window
+    ((!DRY_RUN)) || { log "DRY-RUN: nothing changed"; exit 0; }
     log "G12 window closed: bn-b on loopback, firewall and isolation re-checked"
     ;;
 esac

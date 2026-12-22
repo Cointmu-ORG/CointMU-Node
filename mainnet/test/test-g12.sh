@@ -12,7 +12,7 @@ readonly TEST_MACHINE=192.0.2.50 HOST_IP=192.0.2.10 PROD_PEER=192.0.2.11
 readonly BN1_ID=16Uiu2HAmBn1BeaconNodeFirst BN2_ID=16Uiu2HAmBn2BeaconNodeSecond LAPTOP_ID=16Uiu2HAmLaptop
 
 # A copy whose require_root always passes: the real scripts have no such switch.
-cp -r "$mainnet" "$work/mainnet"
+cp -R "$mainnet" "$work/mainnet"
 sed -i 's/^require_root() {$/&\n  return 0/' "$work/mainnet/scripts/lib.sh"
 patched="$work/mainnet"
 
