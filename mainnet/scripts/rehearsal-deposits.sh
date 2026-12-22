@@ -23,6 +23,11 @@ done
 require_root
 require_rehearsal_host
 start_run_log "$REHEARSAL_LOG_DIR"
+if dry_without "$STATE_DIR/deposit-contract.env" deploy-deposit.sh ||
+  dry_without "$STATE_DIR/deposits-checked.sha256" check-deposit-data.sh; then
+  log "DRY-RUN: $MIN_GENESIS_ACTIVE_VALIDATOR_COUNT deposits of $DEPOSIT_VALUE from the throwaway key on the copy, then verify-deposits.sh"
+  exit 0
+fi
 # shellcheck source=/dev/null
 source "$STATE_DIR/deposit-contract.env" || die "no deposit contract yet: run deploy-deposit.sh --rehearsal"
 (cd / && sha256sum --quiet -c "$STATE_DIR/deposits-checked.sha256") ||

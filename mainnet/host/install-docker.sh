@@ -43,8 +43,9 @@ repo="https://download.docker.com/linux/$ID"
 installed() { dpkg-query -W -f '${Version}' "$1" 2> /dev/null || true; }
 
 # apt_version <package> <upstream version> : the repository's package version for this distro.
+# awk reads to the end: leaving early kills apt-cache with SIGPIPE, exit 141 under pipefail.
 apt_version() {
-  apt-cache madison "$1" | awk -v want="$2-1~$ID." '{ v = $3 } index(v, want) == 1 || index(v, "5:" want) == 1 { print v; exit }'
+  apt-cache madison "$1" | awk -v want="$2-1~$ID." '{ v = $3 } !found && (index(v, want) == 1 || index(v, "5:" want) == 1) { print v; found = 1 }'
 }
 
 refuse_foreign() {
@@ -83,7 +84,8 @@ install_packages() {
     ((DRY_RUN)) || die "the repository has no docker-ce $DOCKER_VERSION or containerd.io $CONTAINERD_VERSION for $ID $VERSION_CODENAME"
     docker="<docker-ce $DOCKER_VERSION for $ID>" containerd="<containerd.io $CONTAINERD_VERSION for $ID>"
   fi
-  run env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
+  # needrestart would restart other services after the install, the production node's PM2 among them.
+  run env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get install -y -q --no-install-recommends \
     "docker-ce=$docker" "docker-ce-cli=$docker" "containerd.io=$containerd"
   run apt-mark hold "${PACKAGES[@]}"
 }

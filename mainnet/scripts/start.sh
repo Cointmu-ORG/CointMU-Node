@@ -22,14 +22,10 @@
 # Idempotent: a running container is left alone (its config is still checked by the guard).
 set -euo pipefail
 source "$(dirname "$0")/lib.sh"
+source "$(dirname "$0")/lib-beacon.sh"
 
-readonly CC_DIR="$REHEARSAL_DIR/chain-config"
 readonly STATE_DIR="$REHEARSAL_DIR/state"
 readonly EL_STOP_TIMEOUT_SECONDS=300
-readonly CL_STOP_TIMEOUT_SECONDS=120
-readonly WAIT_SECONDS=1800
-readonly PEER_WAIT_SECONDS=300
-readonly POLL_SECONDS=6
 readonly SLOT_SECONDS=$((SLOT_DURATION_MS / 1000))
 
 for arg in "$@"; do
@@ -43,12 +39,15 @@ done
 require_root
 require_rehearsal_host
 start_run_log "$REHEARSAL_LOG_DIR"
-(cd "$CC_DIR" && grep -E '^[0-9a-f]{64} ' pins.txt | sha256sum --quiet -c) || die "chain config differs from its pins"
-[[ -s "$STATE_DIR/el117-datadir" ]] || die "no upgraded datadir: run upgrade-el.sh first"
-datadir="$(cat "$STATE_DIR/el117-datadir")"
-genesis_time="$(sed -n 's/^genesis_time=//p' "$CC_DIR/pins.txt")"
-n="$(json_get block < "$STATE_DIR/freeze.json")"
-bn_url="$(r_url "$R_BN_HTTP_PORT")" bn2_url="$(r_url "$R_BN2_HTTP_PORT")"
+if dry_without "$CC_DIR/pins.txt" render-chain-config.sh || dry_without "$STATE_DIR/el117-datadir" upgrade-el.sh; then
+  datadir="$REHEARSAL_DIR/el117-direct" genesis_time=$(($(date +%s) + R_GENESIS_DELAY_SECONDS)) n="<N>"
+else
+  (cd "$CC_DIR" && grep -E '^[0-9a-f]{64} ' pins.txt | sha256sum --quiet -c) || die "chain config differs from its pins"
+  [[ -s "$STATE_DIR/el117-datadir" ]] || die "no upgraded datadir: run upgrade-el.sh first"
+  datadir="$(cat "$STATE_DIR/el117-datadir")"
+  genesis_time="$(sed -n 's/^genesis_time=//p' "$CC_DIR/pins.txt")"
+  n="$(json_get block < "$STATE_DIR/freeze.json")"
+fi
 (($(date +%s) < genesis_time)) || r_running bn || die "genesis time $genesis_time has passed: re-render with --force"
 
 # The other upgraded datadir when both upgrade paths passed, else a copy of pair 1's.
@@ -85,7 +84,7 @@ el_at_n() { [[ "$(el_head "$1")" == "$n" ]]; }
 start_el() {
   local name="$1" dir="$2" http="$3" p2p="$4" auth="$5"
   r_running "$name" && { log "$name already runs"; return; }
-  docker rm "$R_CONTAINER_PREFIX$name" > /dev/null 2>&1 || true
+  r_remove_stopped "$name"
   r_container "$name" "$GETH_IMAGE" --stop-timeout "$EL_STOP_TIMEOUT_SECONDS" -v "$dir:/data" \
     -v "$REHEARSAL_SECRETS_DIR/jwt.hex:/secrets/jwt.hex:ro" -- \
     --datadir /data --networkid 1912 --syncmode full --history.chain all \
@@ -99,38 +98,6 @@ start_el() {
 start_els() {
   start_el el117 "$datadir" "$R_EL117_HTTP_PORT" "$R_EL117_P2P_PORT" "$R_EL117_AUTH_PORT"
   start_el el117-b "$datadir2" "$R_EL117B_HTTP_PORT" "$R_EL117B_P2P_PORT" "$R_EL117B_AUTH_PORT"
-}
-
-# start_bn <container suffix> <http port> <p2p port> <quic port> <el auth port> [peer flags...]
-start_bn() {
-  local name="$1" http="$2" p2p="$3" quic="$4" auth="$5" dir="$REHEARSAL_DIR/$1"
-  shift 5
-  r_running "$name" && { log "$name already runs"; return; }
-  run install -d -m 750 -o "$REHEARSAL_USER" -g "$REHEARSAL_USER" "$dir"
-  docker rm "$R_CONTAINER_PREFIX$name" > /dev/null 2>&1 || true
-  r_container "$name" "$LIGHTHOUSE_IMAGE" --stop-timeout "$CL_STOP_TIMEOUT_SECONDS" -v "$dir:/data" \
-    -v "$CC_DIR:/cc:ro" -v "$REHEARSAL_SECRETS_DIR/jwt.hex:/secrets/jwt.hex:ro" -- \
-    lighthouse bn --testnet-dir /cc --datadir /data \
-    --execution-endpoint "http://127.0.0.1:$auth" --execution-jwt /secrets/jwt.hex \
-    --prune-payloads=false --supernode \
-    --listen-address 127.0.0.1 --port "$p2p" --quic-port "$quic" \
-    --disable-discovery --disable-upnp --disable-enr-auto-update --enr-address 127.0.0.1 \
-    --http --http-address 127.0.0.1 --http-port "$http" "$@"
-}
-
-bn_up() { bn_get "$1" /eth/v1/node/identity > /dev/null 2>&1; }
-bn_peer_id() { bn_get "$1" /eth/v1/node/identity | json_get data.peer_id; }
-
-start_bn1() { start_bn bn "$R_BN_HTTP_PORT" "$R_BN_P2P_PORT" "$R_BN_QUIC_PORT" "$R_EL117_AUTH_PORT"; }
-
-start_bn2() {
-  local id="<peer id of bn>"
-  if ((!DRY_RUN)); then
-    wait_until "$WAIT_SECONDS" "$POLL_SECONDS" "bn API" bn_up "$bn_url"
-    id="$(bn_peer_id "$bn_url")"
-  fi
-  start_bn bn-b "$R_BN2_HTTP_PORT" "$R_BN2_P2P_PORT" "$R_BN2_QUIC_PORT" "$R_EL117B_AUTH_PORT" \
-    --boot-nodes "/ip4/127.0.0.1/tcp/$R_BN_P2P_PORT/p2p/$id" --trusted-peers "$id"
 }
 
 bn_has_genesis() { bn_get "$1" /eth/v1/beacon/genesis > /dev/null 2>&1; }
@@ -170,15 +137,6 @@ check_same_genesis() {
     die "bn-b loaded another genesis than bn"
 }
 
-peer_count() { bn_get "$1" /eth/v1/node/peer_count | json_get data.connected; }
-bns_peered() { [[ "$(peer_count "$bn_url")" == 1 && "$(peer_count "$bn2_url")" == 1 ]]; }
-
-wait_bns_peered() {
-  wait_until "$PEER_WAIT_SECONDS" "$POLL_SECONDS" "bn and bn-b peered" bns_peered
-  check_bn_peers
-  log "bn and bn-b peered with each other on loopback, and with nothing else"
-}
-
 # start_vc <set> <index> : keys copied from the root-only dir into the VC's own datadir.
 # Lighthouse v8.3.3 refuses --datadir next to --validators-dir, and --http-address without
 # --unencrypted-http-transport; the VC API listens on its default, 127.0.0.1 (host network).
@@ -191,7 +149,7 @@ start_vc() {
     run cp -a "$REHEARSAL_SECRETS_DIR/keys/$set/validators" "$REHEARSAL_SECRETS_DIR/keys/$set/secrets" "$dir/"
     run chown -R "$REHEARSAL_USER:$REHEARSAL_USER" "$dir"
   fi
-  docker rm "${R_CONTAINER_PREFIX}vc-$set" > /dev/null 2>&1 || true
+  r_remove_stopped "vc-$set"
   r_container "vc-$set" "$LIGHTHOUSE_IMAGE" --stop-timeout "$CL_STOP_TIMEOUT_SECONDS" -v "$dir:/data" -v "$CC_DIR:/cc:ro" -- \
     lighthouse vc --testnet-dir /cc \
     --validators-dir /data/validators --secrets-dir /data/secrets \
@@ -215,7 +173,7 @@ step jwt-secret jwt_secret
 step start-els start_els
 step start-bn start_bn1
 ((DRY_RUN)) || step check-genesis-loaded check_genesis_loaded
-step start-bn-b start_bn2
+step start-bn-b start_bn2 loopback
 if ((!DRY_RUN)); then
   step check-same-genesis check_same_genesis
   step bns-peered wait_bns_peered

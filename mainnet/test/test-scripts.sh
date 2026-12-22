@@ -6,96 +6,8 @@
 # Run: mainnet/test/test-scripts.sh
 set -euo pipefail
 
-here="$(cd "$(dirname "$0")" && pwd)"
-mainnet="$here/.."
-work="$(mktemp -d)"
-fake_pid=""
-fake2_pid=""
-trap 'kill "$fake_pid" "$fake2_pid" 2> /dev/null || true; rm -rf "$work"' EXIT
-failures=0
-
-readonly FUNDER=0xAAaA000000000000000000000000000000000001
-readonly WITHDRAWAL=0x0f51bb10119727a7e5eA3538074fb341F56B09Ad
-readonly DEPOSIT_CONTRACT=0x4242424242424242424242424242424242424242
-
-# expect <name> <exit code> <output pattern or ""> <command...>
-expect() {
-  local name="$1" want="$2" pattern="$3" got=0
-  shift 3
-  # Not `cmd || got=$?`: that context would switch errexit off inside the scripts' steps.
-  set +e
-  "$@" > "$work/out" 2>&1
-  got=$?
-  set -e
-  if [[ "$got" == "$want" ]] && { [[ -z "$pattern" ]] || grep -qE -- "$pattern" "$work/out"; }; then
-    echo "ok   $name"
-  else
-    echo "FAIL $name: exit $got (want $want), pattern '$pattern'"; sed 's/^/     /' "$work/out"
-    failures=$((failures + 1))
-  fi
-}
-
-# ---- fake environment ----------------------------------------------------------------------------
-mkdir -p "$work/bin" "$work/docker" "$work/config" "$work/rehearsal"
-echo '{}' > "$work/scenario.json"
-echo '{}' > "$work/scenario2.json"
-# A second fake stands for the second beacon node (bn-b).
-python3 -I "$here/fake-rpc.py" "$work/scenario.json" "$work/port" &
-fake_pid=$!
-python3 -I "$here/fake-rpc.py" "$work/scenario2.json" "$work/port2" &
-fake2_pid=$!
-for _ in $(seq 50); do [[ -s "$work/port" && -s "$work/port2" ]] && break; sleep 0.1; done
-port="$(cat "$work/port")" port2="$(cat "$work/port2")"
-url="http://127.0.0.1:$port"
-
-cp "$mainnet/config/images.env" "$mainnet/config/requirements-bls.txt" "$mainnet/config/docker.env" "$work/config/"
-sed 's/^MIN_GENESIS_ACTIVE_VALIDATOR_COUNT=.*/MIN_GENESIS_ACTIVE_VALIDATOR_COUNT=2/' \
-  "$mainnet/config/fork-schedule.env" > "$work/config/fork-schedule.env"
-sed -e "s#^REHEARSAL_DIR=.*#REHEARSAL_DIR=$work/rehearsal#" -e "s#^REHEARSAL_LOG_DIR=.*#REHEARSAL_LOG_DIR=$work/rehearsal/logs#" \
-  -e "s#^R_EL110_HTTP_PORT=.*#R_EL110_HTTP_PORT=$port#" -e "s#^R_RO_HTTP_PORT=.*#R_RO_HTTP_PORT=$port#" \
-  -e "s#^R_BN_HTTP_PORT=.*#R_BN_HTTP_PORT=$port#" -e "s#^R_BN2_HTTP_PORT=.*#R_BN2_HTTP_PORT=$port2#" \
-  "$mainnet/config/rehearsal.env" > "$work/config/rehearsal.env"
-host_env() {
-  cat > "$work/config/host.env" << EOF
-SERVER_LABEL=${1:-srv-c}
-HOST_NAME=${2:-$(hostname -s)}
-HOST_MACHINE_ID=test-machine
-DEPLOYER_ADDRESS=0x000000000000000000000000000000000000dEaD
-PROD_P2P_PORTS="30303 30304"
-EOF
-}
-host_env
-printf 'WITHDRAWAL_ADDRESS=%s\nDEPOSIT_FUNDERS="%s"\n' "$WITHDRAWAL" "$FUNDER" > "$work/config/deposits.env"
-echo test-machine > "$work/machine-id"
-
-# docker stub: running containers in docker/running, their args in docker/args.<name>.
-cat > "$work/bin/docker" << 'EOF'
-#!/usr/bin/env bash
-d="$STUB_DIR"
-case "$1" in
-  ps) cat "$d/running" 2> /dev/null; exit 0 ;;
-  inspect)
-    name="${*: -1}"
-    if [[ "$3" == *Running* ]]; then grep -qx -- "$name" "$d/running" 2> /dev/null && echo true || echo false
-    else cat "$d/args.$name" 2> /dev/null; fi ;;
-  exec) cat "$d/peers" 2> /dev/null || echo 0 ;;
-  run)
-    # cast 1.10 prints --json errors to stdout as an envelope.
-    if [[ " $* " == *" send "* ]]; then
-      echo '{"schema_version":1,"success":false,"data":null,"errors":[{"level":"error","code":"cast.error","message":"max fee too low"}],"warnings":[]}'
-      exit 1
-    elif [[ " $* " == *" wallet new "* ]]; then echo '{"schema_version":1,"success":true,"data":[{"address":"0x1111111111111111111111111111111111111111","private_key":"0x01"}],"errors":[],"warnings":[]}'
-    elif [[ " $* " == *" mktx "* ]]; then echo 0xf86b80843b9aca0082520894000000000000000000000000000000000000dead8080
-    fi ;;
-esac
-echo "$*" >> "$d/calls"
-EOF
-printf '#!/usr/bin/env bash\n[[ -e "%s/bootnode" ]]\n' "$work" > "$work/bin/pgrep"
-chmod +x "$work/bin/docker" "$work/bin/pgrep"
-export PATH="$work/bin:$PATH" CMU_CONFIG_DIR="$work/config" MACHINE_ID_FILE="$work/machine-id" STUB_DIR="$work/docker"
-
-in_lib() { (source "$mainnet/scripts/lib.sh" && "$@"); }
-scenario() { printf '%s\n' "$1" > "$work/scenario.json"; }
+# shellcheck source=lib-test.sh
+source "$(dirname "$0")/lib-test.sh"
 
 # ---- the rehearsal-only guard ---------------------------------------------------------------------
 expect "guard passes on srv-c with nothing running" 0 "" in_lib require_rehearsal_host
@@ -153,6 +65,7 @@ expect "--dry-run prints instead of running" 0 "DRY-RUN: touch" in_lib dry
 bad_address() { X=0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed require_address X; }
 expect "a non-checksummed address is refused" 1 "not an EIP-55" in_lib bad_address
 empty_input() { X="" require_set X; }
+expect "the deployer transfer is 2,018 CMU in hex" 0 "^0x6d6560342d82480000$" in_lib dec_to_hex "$(. "$mainnet/config/rehearsal.env" && echo "$R_DEPLOYER_TRANSFER_WEI")"
 expect "an empty required input is refused" 1 "X is required" in_lib empty_input
 expect "a failed cast send logs cast's own error" 1 "cast send failed: .*max fee too low" in_lib cast_send --rpc-url "$url" 0x0
 testnet_files() { write_testnet_dir "$work/testnet" rehearsal && ls "$work/testnet"; }
@@ -253,6 +166,17 @@ expect "balance sample detects a changed balance" 1 "balance: 1 at block 10" \
 no_network="$(grep -nE '^[^#]*docker run ' "$mainnet"/scripts/*.sh "$mainnet"/host/*.sh | grep -v -- '--network ' || true)"
 [[ -z "$no_network" ]] && echo "ok   every docker run names --network" ||
   { echo "FAIL docker run without --network:"; echo "$no_network"; failures=$((failures + 1)); }
+# apt-cache madison lists many versions: a reader that stops at the match kills it (exit 141).
+mkdir -p "$work/apt-bin"
+printf '#!/usr/bin/env bash\necho " $2 | 5:29.10.2-1~$APT_ID.1~test | repo"; echo " $2 | 2.4.3-1~$APT_ID.1~test | repo"\nfor ((i = 0; i < 20000; i++)); do echo " $2 | 5:1.0.$i-1~$APT_ID.1~test | repo"; done\n' > "$work/apt-bin/apt-cache"
+printf '#!/usr/bin/env bash\nwhile [[ "$1" != -o ]]; do shift; done\necho test-key > "$2"\n' > "$work/apt-bin/curl"
+printf '#!/usr/bin/env bash\nexit 1\n' > "$work/apt-bin/dpkg-query"
+printf '#!/usr/bin/env bash\necho amd64\n' > "$work/apt-bin/dpkg"
+chmod +x "$work/apt-bin/"*
+sed -i "s/^DOCKER_APT_GPG_FILE_SHA256=.*/DOCKER_APT_GPG_FILE_SHA256=$(echo test-key | sha256sum | cut -d' ' -f1)/" "$work/config/docker.env"
+docker_dry_run() { APT_ID="$(. /etc/os-release && echo "$ID")" PATH="$work/apt-bin:$PATH" "$mainnet/host/install-docker.sh" --dry-run; }
+expect "install-docker finds the pinned versions in a long list" 0 \
+  "docker-ce=5:29.10.2-1~.* docker-ce-cli=5:29.10.2-1~.* containerd.io=2.4.3-1~" docker_dry_run
 expect "install-docker refuses a bad option" 1 "usage" "$mainnet/host/install-docker.sh" --no-such-option
 
 # ---- Lighthouse v8.3.3 vc flag rules (found by the offline two-beacon-node run) -----------------
@@ -287,6 +211,7 @@ pf_env() {
   host_env "$1"
   cat >> "$work/config/host.env" << EOF
 PROD_USER=cmu-test-nobody
+PROD_PATH=/nonexistent
 PROD_DIR=$work/prod
 PROD_NODE_APP=cointmu-node
 PROD_NODE_DATADIR=node-data

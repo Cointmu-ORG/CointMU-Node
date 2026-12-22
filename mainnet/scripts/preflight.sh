@@ -30,7 +30,7 @@ for arg in "$@"; do
     *) die "usage: $0 [--dry-run] [--rehearsal] [--after-freeze] [--after-genesis]" ;;
   esac
 done
-require_set PROD_USER PROD_DIR PROD_NODE_APP PROD_NODE_DATADIR PROD_GETH_BIN
+require_set PROD_USER PROD_PATH PROD_DIR PROD_NODE_APP PROD_NODE_DATADIR PROD_GETH_BIN
 ((rehearsal)) && { require_root; require_rehearsal_host; }
 
 ok() { log "OK   $*"; }
@@ -100,10 +100,7 @@ check_geth() {
   version="$("$PROD_GETH_BIN" version 2> /dev/null | sed -n 's/^Version: //p' || true)"
   [[ "$version" == "$GETH110_VERSION" ]] && ok "production geth $version" ||
     fail "production geth is '$version', expected $GETH110_VERSION ($PROD_GETH_BIN)"
-  status="$(runuser -u "$PROD_USER" -- bash -lc 'pm2 jlist' 2> /dev/null | python3 -I -c '
-import json, sys
-apps = {a["name"]: a["pm2_env"]["status"] for a in json.load(sys.stdin)}
-print(" ".join(f"{n}={s}" for n, s in sorted(apps.items())))' || true)"
+  status="$(prod_apps || true)"
   [[ " $status " == *" $PROD_NODE_APP=online "* ]] && ok "PM2: $status" || fail "PM2: $PROD_NODE_APP not online ($status)"
 }
 

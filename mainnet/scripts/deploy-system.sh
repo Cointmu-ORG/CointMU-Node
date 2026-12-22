@@ -31,6 +31,10 @@ require_root
 require_rehearsal_host
 start_run_log "$REHEARSAL_LOG_DIR"
 url="$(r_url "$R_EL117_HTTP_PORT")"
+if ((DRY_RUN)) && ! r_running el117; then
+  log "DRY-RUN: geth 1.17 does not run yet (start.sh starts it); then fund 4 keyless senders and submit the 4 pinned deploys"
+  exit 0
+fi
 r_running el117 || die "geth 1.17 is not running: run start.sh first"
 genesis_time="$(sed -n 's/^genesis_time=//p' "$CC_DIR/pins.txt")"
 e_epoch="$(sed -n 's/^e_epoch=//p' "$CC_DIR/pins.txt")"

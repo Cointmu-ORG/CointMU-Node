@@ -1,0 +1,161 @@
+#!/usr/bin/env bash
+# Gate G12 (migration plan section 5): one outside, keyless Nimbus syncs through ONE rehearsal
+# beacon node. REHEARSAL ONLY: refuses on any other host.
+#   g12-window.sh [--dry-run] open    refuses unless the rehearsal is isolated and finalized past E;
+#                                     bn-b must custody 128 groups since E. Restarts bn-b with a
+#                                     host-IP ENR, then opens its P2P port to G12_TEST_MACHINE
+#                                     (host.env) only, and writes R_G12_BUNDLE (public chain config)
+#   g12-window.sh check               the rules, and every beacon peer: bn, bn-b, one test machine
+#   g12-window.sh [--dry-run] close   deletes the rules first, restarts bn-b on loopback and checks
+#                                     the full isolation again. Safe to repeat
+# A failed `open` closes the window again. While it is open every other rehearsal script refuses.
+# The beacon API stays on loopback: the test machine reads it through an SSH tunnel.
+# On the test machine: test-machine/g12-nimbus.sh.
+set -euo pipefail
+source "$(dirname "$0")/lib.sh"
+source "$(dirname "$0")/lib-beacon.sh"
+
+readonly CUSTODY_GROUPS=128
+readonly BN_CONTAINER="${R_CONTAINER_PREFIX}bn-b"
+readonly FW="$MAINNET_DIR/host/rehearsal-fw.sh"
+
+action=""
+for arg in "$@"; do
+  case "$arg" in
+    --dry-run) DRY_RUN=1 ;;
+    open | check | close) action="$arg" ;;
+    *) die "usage: $0 [--dry-run] open|check|close" ;;
+  esac
+done
+[[ -n "$action" ]] || die "usage: $0 [--dry-run] open|check|close"
+require_root
+require_rehearsal_identity
+start_run_log "$REHEARSAL_LOG_DIR"
+
+fw() { if ((DRY_RUN)); then "$FW" --dry-run "$@"; else "$FW" "$@"; fi; }
+
+# The production node's peers and boot nodes are the other 1912 servers: never one of those.
+refuse_production_address() {
+  local file own
+  is_host_ipv4 "$G12_TEST_MACHINE" || die "G12_TEST_MACHINE='$G12_TEST_MACHINE' is not one IPv4 host address"
+  own="$(ip -4 -o addr show | awk '{ sub("/.*", "", $4); print $4 }')"
+  ! grep -qxF -- "$G12_TEST_MACHINE" <<< "$own" || die "G12_TEST_MACHINE is an address of this host"
+  while IFS= read -r -d '' file; do
+    ! grep -qwF -- "$G12_TEST_MACHINE" "$file" ||
+      die "G12_TEST_MACHINE is a 1912 server: production peer in $file"
+  done < <(find "$PROD_DIR" -maxdepth 3 -type f \( -name 'static-nodes.json' -o -name 'trusted-nodes.json' -o -name 'start-*.sh' \) -print0)
+}
+
+past_e() {
+  local e final
+  e="$(sed -n 's/^e_epoch=//p' "$CC_DIR/pins.txt")" final="$(finalized_epoch "$bn2_url")"
+  ((final > e)) || die "finalized epoch $final is not past E=$e: wait, then re-run"
+  log "finalized epoch $final, E=$e"
+}
+
+# Column sidecars exist from E (Fulu) on, and Lighthouse reports no earlier slot than that.
+check_custody() {
+  local info count slot e_slot
+  e_slot=$(($(sed -n 's/^e_epoch=//p' "$CC_DIR/pins.txt") * SLOTS_PER_EPOCH))
+  info="$(bn_get "$bn2_url" /lighthouse/custody/info)" || die "bn-b does not answer /lighthouse/custody/info"
+  count="$(json_get custody_group_count <<< "$info")" slot="$(json_get earliest_custodied_data_column_slot <<< "$info")"
+  [[ "$count" == "$CUSTODY_GROUPS" ]] && ((slot <= e_slot)) ||
+    die "bn-b custodies $count groups from slot $slot, needs $CUSTODY_GROUPS from slot $e_slot (G12, plan 4.7 item 7)"
+  log "bn-b custodies $count groups from slot $slot"
+}
+
+# restart_bn2 loopback | <host IPv4>
+restart_bn2() {
+  run docker stop -t "$CL_STOP_TIMEOUT_SECONDS" "$BN_CONTAINER" > /dev/null
+  start_bn2 "$1"
+  ((DRY_RUN)) || wait_until "$WAIT_SECONDS" "$POLL_SECONDS" "bn-b API" bn_up "$bn2_url"
+}
+
+check_public_enr() {
+  bn_get "$bn2_url" /eth/v1/node/identity | python3 -I "$PY_DIR/enr.py" check --ip "$1" --port "$R_BN2_P2P_PORT" ||
+    die "bn-b's ENR does not carry this host's address and port $R_BN2_P2P_PORT for TCP and UDP"
+}
+
+write_bundle() {
+  local files=(config.yaml genesis.ssz deploy_block.txt deposit_contract_block.txt)
+  run tar -C "$CC_DIR" -czf "$R_G12_BUNDLE" "${files[@]}"
+  run chmod 644 "$R_G12_BUNDLE"
+}
+
+open_window() {
+  local host_ip
+  host_ip="$(ip -4 route get "$G12_TEST_MACHINE" | sed -n 's/.* src \([0-9.]*\).*/\1/p')"
+  is_host_ipv4 "$host_ip" || die "no route from this host to the test machine"
+  run touch "$G12_MARKER"
+  step restart-bn-b restart_bn2 "$host_ip"
+  if ((!DRY_RUN)); then
+    step bns-peered wait_bns_peered
+    step check-enr check_public_enr "$host_ip"
+    step check-custody check_custody
+  fi
+  step firewall-open fw g12-open "$G12_TEST_MACHINE"
+  ((DRY_RUN)) || step firewall-check fw g12-check "$G12_TEST_MACHINE"
+  step bundle write_bundle
+}
+
+# delete_rules : also for an address that host.env no longer holds, `apply` restores both chains.
+delete_rules() {
+  if is_host_ipv4 "${G12_TEST_MACHINE:-}"; then fw g12-close "$G12_TEST_MACHINE"; fi
+  ((DRY_RUN)) && return
+  "$FW" check || { "$FW" apply && "$FW" check; }
+}
+
+still_isolated() {
+  require_rehearsal_host
+  wait_bns_peered
+  "$FW" check
+}
+
+close_window() {
+  step firewall-close delete_rules
+  step restart-bn-b restart_bn2 loopback
+  run rm -f "$G12_MARKER" "$R_G12_BUNDLE"
+  ((DRY_RUN)) || step isolation-check still_isolated
+}
+
+on_open_failed() {
+  local status=$?
+  ((status != 0)) || return 0
+  trap - EXIT
+  log "open failed: closing the window again"
+  close_window
+  exit "$status"
+}
+
+case "$action" in
+  open)
+    require_rehearsal_host
+    require_set G12_TEST_MACHINE PROD_DIR
+    refuse_production_address
+    if ((DRY_RUN)) && ! r_running bn-b; then
+      log "DRY-RUN: bn-b does not run yet (start.sh starts it); going on without its finality and custody"
+    else
+      r_running bn && r_running bn-b || die "bn and bn-b must run (start.sh)"
+      step isolated-before still_isolated
+      step past-e past_e
+      step check-custody check_custody
+    fi
+    ((DRY_RUN)) || trap on_open_failed EXIT
+    open_window
+    trap - EXIT
+    ((!DRY_RUN)) || { log "DRY-RUN: nothing opened"; exit 0; }
+    log "G12 window OPEN for $G12_TEST_MACHINE. On the test machine run test-machine/g12-nimbus.sh, then here: $0 close"
+    ;;
+  check)
+    require_set G12_TEST_MACHINE
+    [[ -e "$G12_MARKER" ]] || die "the G12 window is not open"
+    step firewall-check fw g12-check "$G12_TEST_MACHINE"
+    step peers check_bn_peers "$G12_TEST_MACHINE"
+    log "bn-b peers: $(peer_count "$bn2_url"), all allowed (bn and at most one test machine)"
+    ;;
+  close)
+    close_window
+    ((!DRY_RUN)) || { log "DRY-RUN: nothing changed"; exit 0; }
+    log "G12 window closed: bn-b on loopback, firewall and isolation re-checked"
+    ;;
+esac

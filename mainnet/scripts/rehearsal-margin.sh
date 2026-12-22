@@ -33,6 +33,10 @@ require_rehearsal_host
 start_run_log "$REHEARSAL_LOG_DIR"
 bn_url="$(r_url "$R_BN_HTTP_PORT")"
 count="$MIN_GENESIS_ACTIVE_VALIDATOR_COUNT"
+if ((DRY_RUN)) && ! r_running "vc-$DOWN_SET"; then
+  log "DRY-RUN: the validator clients do not run yet (start.sh starts them); then stop vc-$DOWN_SET, disable one key of vc-$DISABLE_SET, recover"
+  exit 0
+fi
 for set in $R_KEY_SETS; do r_running "vc-$set" || die "validator client $set is not running"; done
 
 vc_port() {

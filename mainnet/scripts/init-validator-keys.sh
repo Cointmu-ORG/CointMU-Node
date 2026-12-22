@@ -76,9 +76,13 @@ same_pubkeys() {
 }
 
 rehearsal_sets() {
-  # shellcheck source=/dev/null
-  source "$REHEARSAL_DIR/state/deposits.env" || die "no rehearsal deposits.env: run rehearsal-setup.sh first"
-  require_address WITHDRAWAL_ADDRESS
+  if dry_without "$REHEARSAL_DIR/state/deposits.env" rehearsal-setup.sh; then
+    WITHDRAWAL_ADDRESS="$(throwaway_address)"
+  else
+    # shellcheck source=/dev/null
+    source "$REHEARSAL_DIR/state/deposits.env" || die "no rehearsal deposits.env: run rehearsal-setup.sh first"
+    require_address WITHDRAWAL_ADDRESS
+  fi
   local set
   for set in $R_KEY_SETS; do
     step "keys-$set" make_key_set "$REHEARSAL_SECRETS_DIR/keys/$set" "$REHEARSAL_DIR/state/deposits-$set.json" \
