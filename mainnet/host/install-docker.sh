@@ -83,7 +83,8 @@ install_packages() {
     ((DRY_RUN)) || die "the repository has no docker-ce $DOCKER_VERSION or containerd.io $CONTAINERD_VERSION for $ID $VERSION_CODENAME"
     docker="<docker-ce $DOCKER_VERSION for $ID>" containerd="<containerd.io $CONTAINERD_VERSION for $ID>"
   fi
-  run env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
+  # needrestart would restart other services after the install, the production node's PM2 among them.
+  run env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get install -y -q --no-install-recommends \
     "docker-ce=$docker" "docker-ce-cli=$docker" "containerd.io=$containerd"
   run apt-mark hold "${PACKAGES[@]}"
 }
