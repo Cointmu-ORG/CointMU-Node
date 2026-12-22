@@ -34,9 +34,34 @@ require_root() {
   [[ $EUID -eq 0 ]] || die "run as root (secrets in $SECRETS_DIR are root-only)"
 }
 
+# nimbus_peer_id: Nimbus's libp2p peer ID, for the beacon's --trusted-peers (compose.yaml). The
+# network keystore keeps the public key in clear (protobuf-encoded secp256k1), so no password is
+# needed: the peer ID is the base58 identity multihash of it. Prints nothing while Nimbus has not
+# written its key yet, or when the caller cannot read the root-only secrets dir (status.sh).
+nimbus_peer_id() {
+  local file="$SECRETS_DIR/nimbus-net/network_key.json"
+  [[ -r "$file" ]] || return 0
+  python3 -c '
+import json, sys
+key = bytes.fromhex(json.load(open(sys.argv[1]))["pubkey"])
+# 08 02: key type secp256k1. 12 21: 33 bytes of compressed public key follow.
+if len(key) != 37 or key[:4] != bytes.fromhex("08021221"):
+    sys.exit(f"{sys.argv[1]}: pubkey is not a protobuf secp256k1 key")
+alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+n, out = int.from_bytes(bytes([0, len(key)]) + key, "big"), ""
+while n:
+    n, r = divmod(n, 58)
+    out = alphabet[r] + out
+# "1" encodes the leading zero byte (identity hash code), which the integer drops.
+print("1" + out)
+' "$file" || die "no Nimbus peer ID from $file"
+}
+
 dc() {
-  docker compose --project-directory "$DEVNET_DIR" --env-file "$ENV_FILE" \
-    -f "$DEVNET_DIR/compose.yaml" "$@"
+  local peer_id
+  peer_id="$(nimbus_peer_id)" || return
+  NIMBUS_PEER_ID="$peer_id" docker compose --project-directory "$DEVNET_DIR" \
+    --env-file "$ENV_FILE" -f "$DEVNET_DIR/compose.yaml" "$@"
 }
 
 # Runs cast in the pinned Foundry image with the secrets mounted read-only. Root, because the
