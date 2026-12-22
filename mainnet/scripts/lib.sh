@@ -152,6 +152,7 @@ a = ipaddress.IPv4Address(sys.argv[1])
 sys.exit(a.is_loopback or a.is_unspecified or a.is_multicast or a.is_link_local or a == ipaddress.IPv4Address("255.255.255.255"))' "$1" 2> /dev/null
 }
 
+dec_to_hex() { python3 -I -c 'import sys; print(hex(int(sys.argv[1])))' "$1"; } # wei overflows printf
 hex_to_dec() { python3 -I -c 'import sys; print(int(sys.argv[1], 16))' "$1"; }
 
 # wait_until <timeout s> <poll s> <what> <command...> : polls until the command succeeds.

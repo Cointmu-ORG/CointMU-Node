@@ -98,7 +98,7 @@ replayed there (R5).
 ### Step 3: signing the deployer transfer
 
 Step 2 ends with a `TO SIGN` line: recipient (the throwaway address), value (exactly
-`R_DEPLOYER_TRANSFER_WEI`, 2,018 CMU), nonce (the deployer's, read from the copy) and chain id
+`R_DEPLOYER_TRANSFER_WEI`, 2,018 CMU, also in hex), nonce (the deployer's, read from the copy) and chain id
 1912. The maintainers sign exactly that in their own wallet, **without broadcasting it**, with gas
 limit 21000 and a legacy gas price of 3 gwei, and give only the raw signed transaction (`0x…`).
 A wallet that can only "send" must not be used: it would send to real 1912.

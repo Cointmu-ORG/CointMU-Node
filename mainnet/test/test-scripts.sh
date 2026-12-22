@@ -65,6 +65,7 @@ expect "--dry-run prints instead of running" 0 "DRY-RUN: touch" in_lib dry
 bad_address() { X=0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed require_address X; }
 expect "a non-checksummed address is refused" 1 "not an EIP-55" in_lib bad_address
 empty_input() { X="" require_set X; }
+expect "the deployer transfer is 2,018 CMU in hex" 0 "^0x6d6560342d82480000$" in_lib dec_to_hex "$(. "$mainnet/config/rehearsal.env" && echo "$R_DEPLOYER_TRANSFER_WEI")"
 expect "an empty required input is refused" 1 "X is required" in_lib empty_input
 expect "a failed cast send logs cast's own error" 1 "cast send failed: .*max fee too low" in_lib cast_send --rpc-url "$url" 0x0
 testnet_files() { write_testnet_dir "$work/testnet" rehearsal && ls "$work/testnet"; }
@@ -165,6 +166,17 @@ expect "balance sample detects a changed balance" 1 "balance: 1 at block 10" \
 no_network="$(grep -nE '^[^#]*docker run ' "$mainnet"/scripts/*.sh "$mainnet"/host/*.sh | grep -v -- '--network ' || true)"
 [[ -z "$no_network" ]] && echo "ok   every docker run names --network" ||
   { echo "FAIL docker run without --network:"; echo "$no_network"; failures=$((failures + 1)); }
+# apt-cache madison lists many versions: a reader that stops at the match kills it (exit 141).
+mkdir -p "$work/apt-bin"
+printf '#!/usr/bin/env bash\necho " $2 | 5:29.10.2-1~$APT_ID.1~test | repo"; echo " $2 | 2.4.3-1~$APT_ID.1~test | repo"\nfor ((i = 0; i < 20000; i++)); do echo " $2 | 5:1.0.$i-1~$APT_ID.1~test | repo"; done\n' > "$work/apt-bin/apt-cache"
+printf '#!/usr/bin/env bash\nwhile [[ "$1" != -o ]]; do shift; done\necho test-key > "$2"\n' > "$work/apt-bin/curl"
+printf '#!/usr/bin/env bash\nexit 1\n' > "$work/apt-bin/dpkg-query"
+printf '#!/usr/bin/env bash\necho amd64\n' > "$work/apt-bin/dpkg"
+chmod +x "$work/apt-bin/"*
+sed -i "s/^DOCKER_APT_GPG_FILE_SHA256=.*/DOCKER_APT_GPG_FILE_SHA256=$(echo test-key | sha256sum | cut -d' ' -f1)/" "$work/config/docker.env"
+docker_dry_run() { APT_ID="$(. /etc/os-release && echo "$ID")" PATH="$work/apt-bin:$PATH" "$mainnet/host/install-docker.sh" --dry-run; }
+expect "install-docker finds the pinned versions in a long list" 0 \
+  "docker-ce=5:29.10.2-1~.* docker-ce-cli=5:29.10.2-1~.* containerd.io=2.4.3-1~" docker_dry_run
 expect "install-docker refuses a bad option" 1 "usage" "$mainnet/host/install-docker.sh" --no-such-option
 
 # ---- Lighthouse v8.3.3 vc flag rules (found by the offline two-beacon-node run) -----------------

@@ -43,8 +43,9 @@ repo="https://download.docker.com/linux/$ID"
 installed() { dpkg-query -W -f '${Version}' "$1" 2> /dev/null || true; }
 
 # apt_version <package> <upstream version> : the repository's package version for this distro.
+# awk reads to the end: leaving early kills apt-cache with SIGPIPE, exit 141 under pipefail.
 apt_version() {
-  apt-cache madison "$1" | awk -v want="$2-1~$ID." '{ v = $3 } index(v, want) == 1 || index(v, "5:" want) == 1 { print v; exit }'
+  apt-cache madison "$1" | awk -v want="$2-1~$ID." '{ v = $3 } !found && (index(v, want) == 1 || index(v, "5:" want) == 1) { print v; found = 1 }'
 }
 
 refuse_foreign() {

@@ -107,7 +107,7 @@ report_deployer_on_copy() {
   balance="$(hex_to_dec "$(rpc "$url" eth_getBalance "[\"$DEPLOYER_ADDRESS\",\"latest\"]")")"
   at_least "$balance" "$R_DEPLOYER_TRANSFER_WEI" || die "the copy lacks the deployer's funding ($balance wei): take it again"
   log "TO SIGN (not broadcast): from $DEPLOYER_ADDRESS to $(throwaway_address)," \
-    "value $R_DEPLOYER_TRANSFER_WEI wei, nonce $(hex_to_dec "$(rpc "$url" eth_getTransactionCount "[\"$DEPLOYER_ADDRESS\",\"latest\"]")"), chain id 1912"
+    "value $R_DEPLOYER_TRANSFER_WEI wei = $(dec_to_hex "$R_DEPLOYER_TRANSFER_WEI"), nonce $(hex_to_dec "$(rpc "$url" eth_getTransactionCount "[\"$DEPLOYER_ADDRESS\",\"latest\"]")"), chain id 1912"
 }
 
 restart_prod_node() {
