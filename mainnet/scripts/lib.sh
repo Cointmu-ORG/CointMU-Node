@@ -207,6 +207,15 @@ cast_send() {
   printf '%s\n' "$out"
 }
 
+# geth_attach <container> <javascript> : over IPC. The geth console makes a directory under HOME, and
+# the rehearsal uid's HOME in the image is /, which it cannot write.
+geth_attach() { docker exec -e HOME=/tmp "$1" geth attach --exec "$2" /data/geth.ipc; }
+
+# made_for_genesis <marker file> : the marker holds the sha256 of the genesis.json rendered now, so
+# its datadir has the current fork times.
+chain_genesis_sha() { sha256sum < "$REHEARSAL_DIR/chain-config/genesis.json" | cut -d' ' -f1; }
+made_for_genesis() { [[ -s "$1" && "$(cat "$1")" == "$(chain_genesis_sha)" ]]; }
+
 # Exists while the G12 window is open (g12-window.sh): one outside machine may reach bn-b.
 readonly G12_MARKER="$REHEARSAL_DIR/state/g12.open"
 
@@ -314,6 +323,9 @@ check_no_peers() {
 
 # ---- deposit contract (plan 4.5) ---------------------------------------------------------------
 
+# Fixed for every deposit(). An estimate does not see the deposits mined before it, and the cost
+# depends on their number: 23 of 63 ran out of gas in Rehearsal 1. The highest use was 84,702.
+readonly DEPOSIT_GAS_LIMIT=200000
 readonly SEL_GET_DEPOSIT_COUNT=0x621fd130
 readonly SEL_GET_DEPOSIT_ROOT=0xc5f2892f
 readonly DEPOSIT_CONTRACT_FILE="$MAINNET_DIR/contracts/deposit-contract.json"

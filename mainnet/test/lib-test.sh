@@ -75,10 +75,14 @@ case "$1" in
     name="${*: -1}"
     if [[ "$3" == *Running* ]]; then grep -qx -- "$name" "$d/running" 2> /dev/null && echo true || echo false
     else cat "$d/args.$name" 2> /dev/null; fi ;;
-  exec) cat "$d/peers" 2> /dev/null || echo 0 ;;
+  exec)
+    # geth attach makes a directory under HOME, which the rehearsal uid cannot do in / (Rehearsal 1).
+    [[ " $* " == *" -e HOME=/tmp "* ]] || { echo "mkdir /.ethereum: permission denied" >&2; exit 1; }
+    cat "$d/peers" 2> /dev/null || echo 0 ;;
   run)
     # cast 1.10 prints --json errors to stdout as an envelope.
-    if [[ " $* " == *" send "* ]]; then
+    if [[ " $* " == *" send "* && -s "$d/send-hash" ]]; then cat "$d/send-hash"
+    elif [[ " $* " == *" send "* ]]; then
       echo '{"schema_version":1,"success":false,"data":null,"errors":[{"level":"error","code":"cast.error","message":"max fee too low"}],"warnings":[]}'
       exit 1
     elif [[ " $* " == *" wallet new "* ]]; then echo '{"schema_version":1,"success":true,"data":[{"address":"0x1111111111111111111111111111111111111111","private_key":"0x01"}],"errors":[],"warnings":[]}'

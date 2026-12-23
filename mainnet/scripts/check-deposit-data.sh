@@ -4,7 +4,7 @@
 #   WITHDRAWAL_ADDRESS; deposit_message_root and deposit_data_root recomputed; no pubkey twice;
 #   21 per server file. On success it records the files' sha256 in <state>/deposits-checked.sha256
 #   (rehearsal-deposits.sh and the production send refuse other files) and prints the
-#   deposit() calldata, one line per deposit, value 32 CMU each, for the maintainers' wallets.
+#   deposit() calldata, one line per deposit, value 32 CMU and gas limit 200,000 each, for the maintainers' wallets.
 #
 #   check-deposit-data.sh [--dry-run] --rehearsal
 #       srv-c only: state/deposits-a/b/c.json, rehearsal fork version, throwaway withdrawal.
@@ -74,5 +74,5 @@ record_checked() {
 
 step check-deposit-data check_in_container
 step record-checked record_checked
-log "deposit() calldata, to the deposit contract, value 32 CMU each:"
+log "deposit() calldata, to the deposit contract, value 32 CMU and gas limit $DEPOSIT_GAS_LIMIT each (do not use a wallet's estimate):"
 python3 -I "$PY_DIR/deposits.py" calldata "${files[@]}"

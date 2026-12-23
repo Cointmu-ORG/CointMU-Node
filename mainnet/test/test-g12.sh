@@ -138,12 +138,16 @@ json.dump({"beacon": {k: {"data": v} for k, v in {
 }
 # healthy [finalized epoch] [groups] [earliest slot] [enr ip]
 healthy() {
-  bn_state "$work/scenario.json" "$BN1_ID" 14 128 384 127.0.0.1 "$BN2_ID" /ip4/127.0.0.1/tcp/19002
-  bn_state "$work/scenario2.json" "$BN2_ID" "${1:-14}" "${2:-128}" "${3:-384}" "${4:-$HOST_IP}" "$BN1_ID" /ip4/127.0.0.1/tcp/19000
+  bn_state "$work/scenario.json" "$BN1_ID" 257 128 384 127.0.0.1 "$BN2_ID" /ip4/127.0.0.1/tcp/19002
+  bn_state "$work/scenario2.json" "$BN2_ID" "${1:-257}" "${2:-128}" "${3:-384}" "${4:-$HOST_IP}" "$BN1_ID" /ip4/127.0.0.1/tcp/19000
+}
+# pins_with_genesis <age> : the rendered epochs, with a genesis that long ago.
+pins_with_genesis() {
+  printf 'genesis_time=%s\ne_epoch=10\nprague_epoch=11\nosaka_epoch=12\n' "$(date -d "$1" +%s)" > "$work/rehearsal/chain-config/pins.txt"
 }
 isolated_stack() {
   mkdir -p "$work/rehearsal/state" "$work/rehearsal/chain-config"
-  printf 'e_epoch=10\nprague_epoch=11\nosaka_epoch=12\n' > "$work/rehearsal/chain-config/pins.txt"
+  pins_with_genesis '-15 hours'
   (cd "$work/rehearsal/chain-config" && touch config.yaml genesis.ssz deploy_block.txt deposit_contract_block.txt)
   printf 'cmu-r1-bn\ncmu-r1-bn-b\n' > "$work/docker/running"
   echo "lighthouse bn --disable-discovery" | tee "$work/docker/args.cmu-r1-bn" > "$work/docker/args.cmu-r1-bn-b"
@@ -178,9 +182,15 @@ done
 # ---- g12-window.sh -------------------------------------------------------------------------------
 isolated_stack
 expect "open refuses before Osaka is finalized" 1 "not past Osaka \(epoch 12\)" bash -c "$(declare -f healthy bn_state enr_for); work=$work BN1_ID=$BN1_ID BN2_ID=$BN2_ID HOST_IP=$HOST_IP; healthy 12; exec $patched/scripts/g12-window.sh open"
-healthy 14 8
+healthy 255
+expect "open refuses a checkpoint in the first sync committee period" 1 "finalized epoch 255 is in the first sync committee period" g12 open
+healthy
+pins_with_genesis '-13 hours'
+expect "open refuses less than 14 h after genesis" 1 "at least 14 h after genesis" g12 open
+pins_with_genesis '-15 hours'
+healthy 257 8
 expect "open refuses a beacon node that is no supernode" 1 "custodies 8 groups" g12 open
-healthy 14 128 416
+healthy 257 128 416
 expect "open refuses custody that starts after Osaka" 1 "from slot 416, needs 128 from slot 384" g12 open
 healthy
 g12_env "$PROD_PEER"; expect "open refuses a production peer's address" 1 "is a 1912 server" g12 open
@@ -191,7 +201,7 @@ expect "nothing was opened by the refusals" 0 "" same "$closed_rules" "$(rules_h
 
 expect "open --dry-run changes nothing" 0 "DRY-RUN: iptables -I" g12 --dry-run open
 expect "no rule after --dry-run" 0 "" same "$closed_rules" "$(rules_hash)"
-healthy 14 128 384 192.0.2.99
+healthy 257 128 384 192.0.2.99
 expect "open closes again when the ENR has another address" 1 "open failed: closing" g12 open
 expect "rules restored after the failed open" 0 "" same "$closed_rules" "$(rules_hash)"
 [[ ! -e "$work/rehearsal/state/g12.open" ]] || { echo "FAIL marker left after a failed open"; failures=$((failures + 1)); }
