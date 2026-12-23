@@ -93,6 +93,9 @@ jobs:
       - name: G12 window and dry runs with stub iptables and docker (localhost only)
         run: mainnet/test/test-g12.sh
 
+      - name: After-fork checks against a fake geth and beacon node (localhost only)
+        run: mainnet/test/test-forks.sh
+
   gitleaks:
     runs-on: ubuntu-24.04
     timeout-minutes: 10

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Gate G12 (migration plan section 5): one outside, keyless Nimbus syncs through ONE rehearsal
 # beacon node. REHEARSAL ONLY: refuses on any other host.
-#   g12-window.sh [--dry-run] open    refuses unless the rehearsal is isolated and finalized past E;
-#                                     bn-b must custody 128 groups since E. Restarts bn-b with a
+#   g12-window.sh [--dry-run] open    refuses unless the rehearsal is isolated and finalized past
+#                                     Osaka (E+2); bn-b must custody 128 groups since then. Restarts bn-b with a
 #                                     host-IP ENR, then opens its P2P port to G12_TEST_MACHINE
 #                                     (host.env) only, and writes R_G12_BUNDLE (public chain config)
 #   g12-window.sh check               the rules, and every beacon peer: bn, bn-b, one test machine
@@ -46,21 +46,23 @@ refuse_production_address() {
   done < <(find "$PROD_DIR" -maxdepth 3 -type f \( -name 'static-nodes.json' -o -name 'trusted-nodes.json' -o -name 'start-*.sh' \) -print0)
 }
 
-past_e() {
-  local e final
-  e="$(sed -n 's/^e_epoch=//p' "$CC_DIR/pins.txt")" final="$(finalized_epoch "$bn2_url")"
-  ((final > e)) || die "finalized epoch $final is not past E=$e: wait, then re-run"
-  log "finalized epoch $final, E=$e"
+past_osaka() {
+  local osaka final
+  osaka="$(pin osaka_epoch)"
+  final="$(finalized_epoch "$bn2_url")"
+  ((final > osaka)) || die "finalized epoch $final is not past Osaka (epoch $osaka): wait, then re-run"
+  log "finalized epoch $final, Osaka at epoch $osaka"
 }
 
-# Column sidecars exist from E (Fulu) on, and Lighthouse reports no earlier slot than that.
+# Column sidecars exist from Osaka (Fulu) on, and Lighthouse reports no earlier slot than that.
 check_custody() {
-  local info count slot e_slot
-  e_slot=$(($(sed -n 's/^e_epoch=//p' "$CC_DIR/pins.txt") * SLOTS_PER_EPOCH))
+  local info count slot osaka osaka_slot
+  osaka="$(pin osaka_epoch)"
+  osaka_slot=$((osaka * SLOTS_PER_EPOCH))
   info="$(bn_get "$bn2_url" /lighthouse/custody/info)" || die "bn-b does not answer /lighthouse/custody/info"
   count="$(json_get custody_group_count <<< "$info")" slot="$(json_get earliest_custodied_data_column_slot <<< "$info")"
-  [[ "$count" == "$CUSTODY_GROUPS" ]] && ((slot <= e_slot)) ||
-    die "bn-b custodies $count groups from slot $slot, needs $CUSTODY_GROUPS from slot $e_slot (G12, plan 4.7 item 7)"
+  [[ "$count" == "$CUSTODY_GROUPS" ]] && ((slot <= osaka_slot)) ||
+    die "bn-b custodies $count groups from slot $slot, needs $CUSTODY_GROUPS from slot $osaka_slot (G12, plan 4.7 item 7)"
   log "bn-b custodies $count groups from slot $slot"
 }
 
@@ -137,7 +139,7 @@ case "$action" in
     else
       r_running bn && r_running bn-b || die "bn and bn-b must run (start.sh)"
       step isolated-before still_isolated
-      step past-e past_e
+      step past-osaka past_osaka
       step check-custody check_custody
     fi
     ((DRY_RUN)) || trap on_open_failed EXIT

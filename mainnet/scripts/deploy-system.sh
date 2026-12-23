@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The four keyless system contracts (migration plan 4.5; gate G5): EIP-4788, EIP-2935, EIP-7002,
-# EIP-7251, after Shanghai (epoch 1) and before E. Per contract:
+# EIP-7251, after Shanghai (epoch 1) and before E (Cancun). 4788 is first used at E, the other three
+# at E+1 (Prague), so one deadline, E, covers all four. Per contract:
 #   1. fund its keyless sender with exactly 0.25 CMU (250,000 gas x 1000 gwei) from the throwaway key
 #   2. submit the EIP's presigned raw transaction (contracts/system-contracts.json; its sha256 and
 #      keccak = the EIP's tx hash are checked first) to the rehearsal geth only

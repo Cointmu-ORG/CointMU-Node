@@ -7,6 +7,11 @@
 #     Logs and the public results (freeze.json, balances, deposit lists, pins) are kept first in
 #     ARCHIVE_ROOT/<UTC stamp>/: they are the rehearsal's record. Secrets are not kept.
 #     --restart-prod-miner starts the production miner that rehearsal-setup.sh stopped (R11).
+#   rehearsal-wipe.sh [--dry-run] --rewind
+#     Back to the frozen block N, to run steps 10 to 17 again with another chain config: archives as
+#     above, then removes the PoS containers, their data (with the slashing DBs of the throwaway
+#     keys: the new chain starts again at epoch 0) and the chain config. Keeps the frozen copy, the
+#     read-only node, the export, the state files, the secrets, the firewall and production as is.
 #   rehearsal-wipe.sh --verify
 #     Exit 0 only when nothing of the rehearsal is left (required before srv-c's production keys).
 set -euo pipefail
@@ -15,6 +20,8 @@ source "$(dirname "$0")/lib.sh"
 readonly ARCHIVE_ROOT=/var/log/cointmu-rehearsal
 readonly UID_RECORD=/var/lib/cointmu-rehearsal/last-uid
 readonly STOP_TIMEOUT_SECONDS=180
+readonly POS_CONTAINERS=(vc-a vc-b vc-c bn-b bn el117-b el117 el117-check)
+readonly POS_PATHS=(vc-a vc-b vc-c bn-b bn el117-b el117-direct el117-import chain-config state/el117-datadir state/g11.txt)
 readonly KEPT_GLOBS=('*.json' '*.txt' '*.yaml' '*.env' '*.sha256' 'deployer-nonce' 'deployer-tx.hash')
 
 mode="" restart_miner=0
@@ -22,12 +29,13 @@ for arg in "$@"; do
   case "$arg" in
     --dry-run) DRY_RUN=1 ;;
     --yes) mode=wipe ;;
+    --rewind) mode=rewind ;;
     --verify) mode=verify ;;
     --restart-prod-miner) restart_miner=1 ;;
-    *) die "usage: $0 [--dry-run] --yes [--restart-prod-miner] | --verify" ;;
+    *) die "usage: $0 [--dry-run] --yes [--restart-prod-miner] | [--dry-run] --rewind | --verify" ;;
   esac
 done
-[[ -n "$mode" ]] || die "usage: $0 [--dry-run] --yes [--restart-prod-miner] | --verify"
+[[ -n "$mode" ]] || die "usage: $0 [--dry-run] --yes [--restart-prod-miner] | [--dry-run] --rewind | --verify"
 require_root
 require_rehearsal_identity
 start_run_log "$ARCHIVE_ROOT"
@@ -97,6 +105,19 @@ remove_user_and_firewall() {
   if id "$REHEARSAL_USER" > /dev/null 2>&1; then run userdel "$REHEARSAL_USER"; fi
 }
 
+remove_pos() {
+  local name path
+  for name in "${POS_CONTAINERS[@]}"; do
+    grep -qxF -- "$R_CONTAINER_PREFIX$name" <<< "$(r_containers)" || continue
+    run docker stop -t "$STOP_TIMEOUT_SECONDS" "$R_CONTAINER_PREFIX$name" > /dev/null
+    run docker rm "$R_CONTAINER_PREFIX$name" > /dev/null
+  done
+  for path in "${POS_PATHS[@]}"; do
+    safe_path "$REHEARSAL_DIR/$path"
+    [[ ! -e "$REHEARSAL_DIR/$path" ]] || run rm -rf --one-file-system -- "${REHEARSAL_DIR:?}/$path"
+  done
+}
+
 # verify : prints every leftover and fails when there is one.
 verify() {
   local left=0 chain ipt uid found
@@ -121,6 +142,14 @@ verify() {
 
 if [[ "$mode" == verify ]]; then
   step verify verify
+  exit 0
+fi
+if [[ "$mode" == rewind ]]; then
+  [[ ! -e "$G12_MARKER" ]] || die "the G12 window is open: run g12-window.sh close first"
+  [[ -s "$REHEARSAL_DIR/state/freeze.json" ]] || die "no freeze.json: nothing to go back to"
+  step archive archive_results
+  step remove-pos remove_pos
+  log "back at the frozen block N: go on with render-chain-config.sh --rehearsal (step 10)"
   exit 0
 fi
 remind_self_tx

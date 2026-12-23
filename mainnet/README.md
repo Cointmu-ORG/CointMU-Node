@@ -60,7 +60,7 @@ that. The script refuses when Docker is already there from another source or at 
 | `scripts/` | the steps below; `lib.sh` is shared |
 | `test-machine/g12-nimbus.sh` | gate G12 on the test machine: the outside, keyless Nimbus |
 | `scripts/py/` | standard-library helpers (keccak, RLP, deposits, chain config, BeaconState patch, balance sample) |
-| `test/` | offline tests: `test_py.py` and `test-scripts.sh`, `test-g12.sh` (fake RPC, stub docker and iptables) |
+| `test/` | offline tests: `test_py.py` and `test-scripts.sh`, `test-g12.sh`, `test-forks.sh` (fake RPC, stub docker and iptables) |
 | `guard/` | keyless-sender guard (PR #9) |
 
 ## Rehearsal 1 runbook (srv-c, Dec 23 UTC)
@@ -84,8 +84,8 @@ those of plan section 5.
 | 11 | `scripts/upgrade-el.sh --rehearsal --path direct` | 4.3 | G1, G4, G8 |
 | 12 | `scripts/upgrade-el.sh --rehearsal --path import` | 4.3 | G2 |
 | 13 | `scripts/start.sh --rehearsal`: two pairs (el117 + bn, el117-b + bn-b) on the two upgraded datadirs; the beacon nodes peer with each other on loopback only | 4.6 | G3, G5 |
-| 14 | `scripts/deploy-system.sh --rehearsal` (after epoch 1, before `E`) | 4.5 | G5 |
-| 15 | `scripts/verify.sh --rehearsal`, again with `--after-e` after epoch `E` | 4.9 | G5 |
+| 14 | `scripts/deploy-system.sh --rehearsal` (after epoch 1, before `E`, the first of the three forks) | 4.5 | G5 |
+| 15 | `scripts/verify.sh --rehearsal`, again with `--after-e` once epoch `E`+2 (Osaka) has started: it checks Cancun, Prague and Osaka each at its own epoch | 4.9 | G5 |
 | 16 | `scripts/rehearsal-margin.sh` | 4.6.1 | G11 |
 | 17 | `scripts/g12-window.sh open`, `test-machine/g12-nimbus.sh` on the test machine, `scripts/g12-window.sh close` (below) | 4.7 | G12 |
 | 18 | G6, G7, G9 by hand (see the PR checklist) | 4.6, 4.9 | G6, G7, G9 |
@@ -103,13 +103,20 @@ Step 2 ends with a `TO SIGN` line: recipient (the throwaway address), value (exa
 limit 21000 and a legacy gas price of 3 gwei, and give only the raw signed transaction (`0x…`).
 A wallet that can only "send" must not be used: it would send to real 1912.
 
+### Running steps 10 to 17 again
+
+`scripts/rehearsal-wipe.sh --rewind` goes back to the frozen block `N`, for a new chain config on the
+same freeze: it archives the results, then removes the PoS containers, their data and the chain
+config. The frozen copy, the export, the deposits, the keys and production stay. Then run steps 10 to
+13 without a pause: genesis is `R_GENESIS_DELAY_SECONDS` after step 10.
+
 ### Step 17: the G12 window
 
 1. Set `G12_TEST_MACHINE` in `host.env` to the address `srv-c` sees, read on the day from an SSH
    session of the test machine: `echo "${SSH_CONNECTION%% *}"`. Behind a NAT gateway this is the
    gateway's address, which other machines share: `g12-window.sh check` then still allows only one
    outside peer. Keep the window short.
-2. `scripts/g12-window.sh open`. It needs finality past `E`, about 50 minutes after genesis (`E` = 12).
+2. `scripts/g12-window.sh open`. It needs finality past Osaka (`E`+2), about 55 minutes after genesis (`E` = 12).
 3. On the test machine, follow the header of `test-machine/g12-nimbus.sh`. During the sync, run
    `scripts/g12-window.sh check` on `srv-c`.
 4. `scripts/g12-window.sh close`, also when the test failed.
@@ -120,6 +127,7 @@ A wallet that can only "send" must not be used: it would send to real 1912.
 python3 -I mainnet/test/test_py.py
 mainnet/test/test-scripts.sh
 mainnet/test/test-g12.sh
+mainnet/test/test-forks.sh
 git ls-files -z '*.sh' | xargs -0 shellcheck -x --source-path=SCRIPTDIR --severity=warning
 ```
 
