@@ -396,6 +396,14 @@ fetch_deposit_logs() {
   done
 }
 
+# pin <key> : a value render-chain-config.sh wrote to the rehearsal's pins.txt.
+pin() {
+  local value
+  value="$(sed -n "s/^$1=//p" "$REHEARSAL_DIR/chain-config/pins.txt")"
+  [[ -n "$value" ]] || die "no $1 in the rehearsal's pins.txt: render the chain config again"
+  echo "$value"
+}
+
 # ---- beacon node reads (plan 4.6.1, 4.9) -------------------------------------------------------
 
 # bn_get <beacon url> <path> : the JSON of a beacon API GET.

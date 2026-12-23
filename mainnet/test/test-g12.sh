@@ -143,7 +143,7 @@ healthy() {
 }
 isolated_stack() {
   mkdir -p "$work/rehearsal/state" "$work/rehearsal/chain-config"
-  echo e_epoch=12 > "$work/rehearsal/chain-config/pins.txt"
+  printf 'e_epoch=10\nprague_epoch=11\nosaka_epoch=12\n' > "$work/rehearsal/chain-config/pins.txt"
   (cd "$work/rehearsal/chain-config" && touch config.yaml genesis.ssz deploy_block.txt deposit_contract_block.txt)
   printf 'cmu-r1-bn\ncmu-r1-bn-b\n' > "$work/docker/running"
   echo "lighthouse bn --disable-discovery" | tee "$work/docker/args.cmu-r1-bn" > "$work/docker/args.cmu-r1-bn-b"
@@ -177,11 +177,11 @@ done
 
 # ---- g12-window.sh -------------------------------------------------------------------------------
 isolated_stack
-expect "open refuses before E is finalized" 1 "not past E=12" bash -c "$(declare -f healthy bn_state enr_for); work=$work BN1_ID=$BN1_ID BN2_ID=$BN2_ID HOST_IP=$HOST_IP; healthy 12; exec $patched/scripts/g12-window.sh open"
+expect "open refuses before Osaka is finalized" 1 "not past Osaka \(epoch 12\)" bash -c "$(declare -f healthy bn_state enr_for); work=$work BN1_ID=$BN1_ID BN2_ID=$BN2_ID HOST_IP=$HOST_IP; healthy 12; exec $patched/scripts/g12-window.sh open"
 healthy 14 8
 expect "open refuses a beacon node that is no supernode" 1 "custodies 8 groups" g12 open
 healthy 14 128 416
-expect "open refuses custody that starts after E" 1 "from slot 416, needs 128 from slot 384" g12 open
+expect "open refuses custody that starts after Osaka" 1 "from slot 416, needs 128 from slot 384" g12 open
 healthy
 g12_env "$PROD_PEER"; expect "open refuses a production peer's address" 1 "is a 1912 server" g12 open
 g12_env "$HOST_IP"; expect "open refuses this host's address" 1 "address of this host" g12 open
@@ -258,7 +258,7 @@ mainnet="$patched" dry "device-write-iops=/dev/null:100 .*import --datadir" upgr
 dry "DRY-RUN: docker run -d --name cmu-r1-vc-c " start.sh --rehearsal
 dry "fund 4 keyless senders" deploy-system.sh --rehearsal
 dry "read finality" verify.sh --rehearsal
-dry "forks at E" verify.sh --rehearsal --after-e
+dry "forks at E, E\+1, E\+2" verify.sh --rehearsal --after-e
 dry "disable one key" rehearsal-margin.sh
 dry "DRY-RUN: iptables -I CMU-REHEARSAL-IN" g12-window.sh open
 dry "DRY-RUN: iptables|DRY-RUN: docker stop" g12-window.sh close
@@ -266,6 +266,28 @@ dry "wipe|DRY-RUN" rehearsal-wipe.sh --yes --restart-prod-miner
 [[ ! -e "$work/rehearsal" && ! -e "$work/rehearsal-secrets" ]] && echo "ok   the dry runs created nothing" ||
   { echo "FAIL a dry run created files"; failures=$((failures + 1)); }
 expect "the dry runs started, stopped and removed no container" 1 "" grep -E '^(run|stop|rm|exec|pull)' "$work/docker/calls"
+
+# ---- rehearsal-wipe.sh --rewind ------------------------------------------------------------------
+sed -i "s#^readonly ARCHIVE_ROOT=.*#readonly ARCHIVE_ROOT=$work/archive#" "$patched/scripts/rehearsal-wipe.sh"
+rewind() { "$patched/scripts/rehearsal-wipe.sh" "$@" --rewind; }
+r="$work/rehearsal"
+mkdir -p "$r"/{state,chain-config,export,el110,ro,bn,bn-b,el117-direct,el117-import,vc-a,vc-b,vc-c} "$work/rehearsal-secrets"
+expect "rewind refuses without a freeze" 1 "nothing to go back to" rewind
+echo '{"block": 1}' > "$r/state/freeze.json"
+echo direct > "$r/state/el117-datadir"
+echo e_epoch=12 > "$r/chain-config/pins.txt"
+printf 'cmu-r1-%s\n' ro bn bn-b el117 el117-b vc-a vc-b vc-c > "$work/docker/running"
+touch "$r/state/g12.open"
+expect "rewind refuses while the G12 window is open" 1 "G12 window is open" rewind
+rm "$r/state/g12.open"
+expect "rewind --dry-run" 0 "DRY-RUN: rm -rf .*/chain-config" rewind --dry-run
+expect "rewind --dry-run deletes nothing" 0 "" test -s "$r/chain-config/pins.txt"
+expect "rewind" 0 "back at the frozen block N" rewind
+expect "rewind keeps the frozen copy, the read-only node, the export and the state" 0 "" \
+  same "$(cd "$r" && find . -mindepth 1 -maxdepth 2 -not -path "./logs*" | sort | tr '\n' ' ')" "./el110 ./export ./ro ./state ./state/freeze.json "
+expect "rewind keeps the secrets" 0 "" test -d "$work/rehearsal-secrets"
+expect "rewind leaves only the read-only node running" 0 "" same "$(cat "$work/docker/running")" cmu-r1-ro
+expect "rewind archived the old pins" 0 "e_epoch=12" bash -c "cat $work/archive/*/pins.txt"
 
 ((failures == 0)) || { echo "$failures failed"; exit 1; }
 echo "all passed"

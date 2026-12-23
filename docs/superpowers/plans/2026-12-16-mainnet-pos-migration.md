@@ -1,6 +1,7 @@
 # Chain 1912: in-place PoW to PoS migration and rehearsals (plan)
 
-Status: **PLAN, revision 5 (current state checked and Q-S1…Q-S8 answered, Dec 17).** Section 2
+Status: **PLAN, revision 6 (Dec 23: Cancun, Prague and Osaka in three epochs, see D1).** Revision 5
+(Dec 17) checked the current state and answered Q-S1…Q-S8. Section 2
 comes from read-only SSH checks on Dec 17 (no restart, no PM2 or config change, no transaction).
 Nothing else in this document has been run, and the devnet was not touched. The keyless-sender
 guard is in its own PR (#9) so it can be installed now.
@@ -15,8 +16,9 @@ guard is in its own PR (#9) so it can be installed now.
   runs London rules, so the creation would fail, burn nonce 0 of the keyless sender, and the
   canonical address could never get code. Only the deposit contract can go in before the freeze.
 - Fork order (maintainer decision): beacon genesis at Bellatrix on top of `N`; **Shanghai alone at
-  epoch 1** (Capella); the four system contracts are deployed and verified; then **Cancun, Prague
-  and Osaka together at epoch `E`** (Deneb, Electra, Fulu), around Jan 15–17.
+  epoch 1** (Capella); the four system contracts are deployed and verified; then **Cancun at
+  epoch `E`, Prague at `E`+1 and Osaka at `E`+2** (Deneb, Electra, Fulu), around Jan 15–17. One epoch
+  per fork, because Nimbus refuses to start on a shared one (Rehearsal 1, gate G12).
 - Until the freeze, an automated read-only guard watches the four keyless senders and posts to
   the Discord telemetry channel (section 4.5.1, PR #9).
 - **Genesis validators: 63 on the three existing servers**, 21 each (`srv-a`, `srv-b`, and `srv-c`
@@ -217,7 +219,7 @@ the maintainers move them to the treasury. The plan never signs with the treasur
 | **Jan 5** | Freeze on every server: guard removed, pick `N`, RPC read-only, stop, back up, verify (section 4.2) |
 | Jan 5–12 | EL upgrade on the three servers; chain config and `genesis.ssz` rendered from the deposit logs; app pin PR prepared |
 | ~Jan 13 | Beacon genesis (private). Shanghai at epoch 1. Four system contracts deployed and verified |
-| Epoch `E`, ~Jan 15–17 | Cancun + Prague + Osaka. Finality and request processing verified |
+| Epochs `E` to `E`+2, ~Jan 15–17 | Cancun, Prague, Osaka, one epoch (192 s) apart. Finality and request processing verified |
 | Jan 18–20 | Verification (section 4.9); app 2.0 release candidate with final pins |
 | **~Jan 24** | Public relaunch: the read-only node retired, RPC served by 1.17 with writes, gateways open, app 2.0 released, announcement. **Point of no return** |
 | After relaunch | Further servers join through normal deposits |
@@ -374,19 +376,21 @@ genesis block hash `e878d2..dd36ac` does not change), plus in `config`:
 |---|---|
 | `terminalTotalDifficulty` | `TD(N)` |
 | `shanghaiTime` | `time(1)` (Capella epoch 1) |
-| `cancunTime`, `pragueTime`, `osakaTime` | `time(E)` (Deneb, Electra and Fulu at epoch `E`) |
-| `bpo1Time`, `bpo2Time` | `time(E)`, mainnet's BPO1/BPO2 values (as the devnet) |
+| `cancunTime`, `pragueTime`, `osakaTime` | `time(E)`, `time(E+1)`, `time(E+2)` (Deneb, Electra, Fulu) |
+| `bpo1Time`, `bpo2Time` | `time(E+2)`, mainnet's BPO1/BPO2 values (as the devnet) |
 | `blobSchedule` | as the devnet (cancun, prague, bpo1, bpo2) |
 | `depositContractAddress` | the address deployed in section 4.5 |
 
-The script asserts each EL time equals its CL epoch time, `timestamp(N) < genesis_time`, and
-`time(E)` lies in the Jan 15–17 window with at least one day after `time(1)`.
+The script reads both rendered files back and asserts that each EL time equals its CL epoch time and
+that `BLOB_SCHEDULE` starts at `E`+2. It also asserts 1 < `E` < `E`+1 < `E`+2 (no shared epoch),
+`timestamp(N) < genesis_time`, and that `time(E)` to `time(E+2)` lie in the Jan 15–17 window with at
+least one day between `time(1)` and `time(E)`.
 
 `config.yaml`: mainnet preset, `SLOT_DURATION_MS: 6000`, `CONFIG_NAME` of our choice,
 `GENESIS_FORK_VERSION` and the later fork versions new (never the devnet's), fixed **before** any
 validator key is created because every deposit signature commits to it (R19),
 `TERMINAL_TOTAL_DIFFICULTY: TD(N)`, `ALTAIR/BELLATRIX_FORK_EPOCH: 0`, `CAPELLA_FORK_EPOCH: 1`,
-`DENEB/ELECTRA/FULU_FORK_EPOCH: E`, `GLOAS` and later off, `DEPOSIT_CHAIN_ID`/`DEPOSIT_NETWORK_ID:
+`DENEB_FORK_EPOCH: E`, `ELECTRA_FORK_EPOCH: E+1`, `FULU_FORK_EPOCH: E+2`, `GLOAS` and later off, `DEPOSIT_CHAIN_ID`/`DEPOSIT_NETWORK_ID:
 1912`, `DEPOSIT_CONTRACT_ADDRESS`, `MIN_GENESIS_ACTIVE_VALIDATOR_COUNT: 63`, `MIN_GENESIS_TIME` and
 `GENESIS_DELAY` so that genesis lands about Jan 13.
 
@@ -446,7 +450,8 @@ The four keyless contracts (after relaunch, private window between epoch 1 and `
 2. Submit the four raw transactions (copied from the EIPs, sha256 of each pinned in the script)
    to one server's local RPC, started for this step with `--rpc.allow-unprotected-txs`.
 3. Verify each: contract code keccak equals the devnet alloc code at the same address; contract
-   nonce 1; sender nonce 1. `E` stands only after all four pass.
+   nonce 1; sender nonce 1. `E` stands only after all four pass: 4788 is first used at `E`, the
+   other three at `E`+1 (Prague), so the one deadline `E` covers them all.
 4. If any fails or is late: `E` is moved later in `config.yaml` and `genesis.json` on every server
    before it arrives (all nodes are the maintainers' at that point, and the app pins are not
    released yet, R4).
@@ -615,7 +620,7 @@ Consequences in this plan (R22):
   shared HDD and is the most likely to be slow; its disk alerts matter as much as the others'.
 - Maintenance runs on one server at a time, only while the other two are healthy (all their
   validators live, finality lag ≤ 2 epochs). It is kept short, because during it finality has no
-  spare. It never runs in the private window before `E` is verified.
+  spare. It never runs in the private window before `E`+2 is verified.
 - **First follow-up after the relaunch: a fourth validating server**, joining through normal
   deposits. With four servers of about equal stake, one server down leaves about 75 %, so a single
   missed attestation no longer stops finality.
@@ -661,7 +666,7 @@ Required on `srv-a`, `srv-b` and `srv-c` (section 4.6.1):
 
    Check per server: `/eth/v1/node/identity` lists `/ip4/<host IP>/tcp/<port>` and
    `/ip4/<host IP>/udp/<port>`, and `/lighthouse/custody/info` shows `custody_group_count` 128
-   and `earliest_custodied_data_column_slot` not after the first slot of `E`. `BOOTNODE_ENR` lists all three beacon ENRs.
+   and `earliest_custodied_data_column_slot` not after the first slot of `E`+2 (Fulu). `BOOTNODE_ENR` lists all three beacon ENRs.
 
 ### 4.8 Gateways, explorer, bot, telemetry (item 8)
 
@@ -708,7 +713,7 @@ Required on `srv-a`, `srv-b` and `srv-c` (section 4.6.1):
    The list of calls comes from the 1.x app and CLI code, fixed before R2.
 5. **App 2.0 light mode** against the TLS gateways with the release-candidate pins: connects, pins
    match, balance and send work, beacon data shows.
-6. After `E`: one new deposit through the deposit contract is processed (EIP-6110), and one
+6. After `E`+1 (Prague): one new deposit through the deposit contract is processed (EIP-6110), and one
    partial withdrawal request through 7002 is processed (a maintainer validator).
 
 ### 4.10 Rollback (item 10)
@@ -790,7 +795,7 @@ Setup:
    night (R11).
 5. Validators: 63 throwaway keys in three Lighthouse validator clients of 21 each, so the
    rehearsal mirrors production and the finality margin can be measured (gate G11). Same fork order
-   as production (Shanghai at epoch 1, Cancun/Prague/Osaka at a short `E`), 6 s slots.
+   as production (Shanghai at epoch 1, Cancun/Prague/Osaka at a short `E`, `E`+1, `E`+2), 6 s slots.
 
 Deployer and nonce (R5): the rehearsal signs **exactly one** transaction from the deployer. It is
 a transfer to a throwaway rehearsal key of 63 × 32 + 2 = 2,018 CMU. That transfer exists on the
@@ -815,14 +820,14 @@ Rehearsal 1 (Dec 22) gates:
 | G2 | export/import time and result; peak memory of one server's stack (geth 1.17 + beacon node `--supernode` + one validator client) | if > 3 h on `srv-c`, plan Jan 5–12 around it; if the memory peak does not fit in 8 GiB with room for the OS, raise `srv-b` further (D16) |
 | G3 | genesis tool builds a Bellatrix state on `N` from deposit logs | build it with `lcli` sub-commands or a small spec-based script; re-test before R2 |
 | G4 | EL accepts the new fork fields on the existing DB (`geth init`) | path B always |
-| G5 | first PoS block `N+1` produced; Shanghai at epoch 1; four keyless deploys; Cancun/Prague/Osaka at `E`; finality | fix config; re-run |
+| G5 | first PoS block `N+1` produced; Shanghai at epoch 1; four keyless deploys; Cancun, Prague, Osaka at `E`, `E`+1, `E`+2, each checked on both layers; finality | fix config; re-run |
 | G6 | clean stop/start under a guest shutdown; Lighthouse doppelganger exit code | adjust timeouts/units |
 | G7 | 1.x RPC call list against 1.17 | list the breaks for the announcement |
 | G8 | history flag so pre-merge blocks are served | — |
 | G9 | a fresh node syncs the whole chain from the rehearsal node (checkpoint + EL backfill), as later servers will | ship datadir copies to new servers |
 | G10 | read-only node: reads answer at `N`; sends refused by `--rpc.txfeecap`; no peers | fix the node flags before Jan 5 |
 | G11 | stop one 21-validator client: finality holds with the other 42 attesting (exactly 2/3); then disable one more validator in a running client (Lighthouse VC API, `enabled: false`): finality stops; re-enable and restart: finality resumes | if finality does not hold at 42/63, the margin of section 4.6.1 is wrong: stop and re-plan the count before any real deposit |
-| G12 | after `E` (Osaka): an outside keyless Nimbus (no validator keys, the rehearsal `config.yaml` and `genesis.ssz`) syncs to the head from a recent finalized checkpoint (`--external-beacon-api-url` + `--trusted-block-root`, as the app does), peering only through the rehearsal beacon nodes' ENRs. The rehearsal beacons run with the section 4.7 item 7 flags; `/lighthouse/custody/info` shows 128 groups from the first slot of `E` or earlier (columns exist only from Fulu on). For this gate only, the rehearsal P2P firewall lets in the one maintainer test machine, never `srv-a`/`srv-b`; the rule is removed afterwards and checked by `rehearsal-wipe.sh --verify` | fix the beacon flags or firewall and re-run before R2; production must not relaunch with app full mode unable to sync |
+| G12 | after `E`+2 (Osaka): an outside keyless Nimbus (no validator keys, the rehearsal `config.yaml` and `genesis.ssz`) syncs to the head from a recent finalized checkpoint (`--external-beacon-api-url` + `--trusted-block-root`, as the app does), peering only through the rehearsal beacon nodes' ENRs. The rehearsal beacons run with the section 4.7 item 7 flags; `/lighthouse/custody/info` shows 128 groups from the first slot of `E`+2 or earlier (columns exist only from Fulu on). For this gate only, the rehearsal P2P firewall lets in the one maintainer test machine, never `srv-a`/`srv-b`; the rule is removed afterwards and checked by `rehearsal-wipe.sh --verify` | fix the beacon flags or firewall and re-run before R2; production must not relaunch with app full mode unable to sync |
 
 Rehearsal 2 (Jan 1–3, fallback Jan 3–4) runs the final scripts end to end in the production order,
 every step timed. Its fresh copy contains the real deposit contract (R6) and no real deposit.
@@ -849,8 +854,8 @@ to Jan 4, leaving under a day before the freeze (R23).
 |---|---|---|
 | R1 | Tracked files use `srv-a`…`srv-c`; real names only in `host.env` and repository variables | Reviewers need the mapping; low |
 | R2 | 4788/2935/7002/7251 deployed after Shanghai, not before the freeze | If deployed pre-freeze: canonical addresses burnt forever, Prague can never activate on 1912 |
-| R3 | Beacon genesis at Bellatrix on `N`; Shanghai alone at epoch 1; Cancun, Prague and Osaka together at `E` | Chain does not start or forks at a fork epoch; found in R1, costs a re-render |
-| R4 | Private genesis ~Jan 13, `E` ~Jan 15–17, public relaunch ~Jan 24, app pins released only after `E` is verified | Less time for the EL upgrade on slow hosts; a late contract moves `E` and maybe the relaunch |
+| R3 | Beacon genesis at Bellatrix on `N`; Shanghai alone at epoch 1; Cancun, Prague and Osaka at `E`, `E`+1, `E`+2 | Chain does not start or forks at a fork epoch; found in R1, costs a re-render |
+| R4 | Private genesis ~Jan 13, `E` ~Jan 15–17, public relaunch ~Jan 24, app pins released only after `E`+2 is verified | Less time for the EL upgrade on slow hosts; a late contract moves `E` and maybe the relaunch |
 | R5 | Rehearsal signs exactly one deployer transaction; throwaway key does the rest; one self-tx after each rehearsal | If more deployer txs are signed, one self-tx leaves the rest replayable on 1912 (nonce shift, keyless-sender funding, burn risk) |
 | R6 | Deposit contract deployed on real 1912 Dec 23–31, between R1 and R2 | R2 would not start from the production state; deposit address in pins wrong |
 | R7 | Keyless-sender guard every 5 minutes plus a daily report, from install to the freeze (PR #9) | A burn goes unseen until Prague fails |
@@ -880,7 +885,7 @@ Maintainer decisions (Dec 16):
 
 | # | Decision |
 |---|---|
-| D1 | Shanghai at epoch 1; Cancun, Prague and Osaka together at `E` after the four contracts are deployed and verified |
+| D1 | Shanghai at epoch 1; Cancun, Prague and Osaka at `E`, `E`+1 and `E`+2, after the four contracts are deployed and verified. **Changed Dec 23** (was: all three at `E`). Rehearsal 1 passed that schedule on geth and Lighthouse, but Nimbus v26.11.2, the app's pin, exits at start when two of these forks share an epoch (`checkForkConsistency`), so no app full node could follow 1912 |
 | D2 | Keyless-sender guard automated: read-only script, cron on the telemetry VM, WARN/CRITICAL/LOST to the Discord telemetry channel, CRITICAL/LOST at once (PR #9) |
 | D3 | RPC read-only Jan 5–24 from the isolated 1.10.26 node at `N`; the nginx filter dropped (njs not approved) |
 | D4 | 63 genesis validators on the three existing servers, 21 each (`srv-c` after its rehearsal wipe); further servers join after relaunch through deposits; a fourth validating server is the first follow-up after relaunch |

@@ -5,13 +5,17 @@
 #   2. balances: the sample equal at N on geth 1.17; at the head, differences are listed
 #   3. supply: deposit contract balance at N = validators x 32 CMU = the genesis balances, and every
 #      genesis validator active
-#   --after-e: Cancun, Prague and Osaka active (block fields of time(E) and later)
+#   --after-e: after Osaka (E+2), each fork on its own epoch, on both layers:
+#      beacon: fork_schedule has Deneb/Electra/Fulu at E/E+1/E+2 and the head state is Fulu
+#      Cancun, Prague: the first block of the epoch has the fork's header fields, its parent has not
+#      Osaka (no header field): eth_config reports it active since time(E+2), with BPO2's blob limit
 # Read-only. Exit 1 when any check fails.
 #   verify.sh [--dry-run] --rehearsal [--after-e]
 # Items 4-6 (1.x RPC replay = G7, app 2.0, a deposit and a withdrawal request after E) are in the
 # Rehearsal 1 checklist; production verify comes with the Rehearsal 2 scripts.
 set -euo pipefail
 source "$(dirname "$0")/lib.sh"
+source "$(dirname "$0")/lib-forks.sh"
 
 readonly MAX_FINALITY_LAG_EPOCHS=2
 readonly CC_DIR="$REHEARSAL_DIR/chain-config"
@@ -31,7 +35,7 @@ require_root
 require_rehearsal_host
 start_run_log "$REHEARSAL_LOG_DIR"
 if ((DRY_RUN)) && ! r_running el117; then
-  log "DRY-RUN: geth 1.17 does not run yet (start.sh starts it); then read finality, balances, supply$( ((after_e)) && echo ', forks at E' || true)"
+  log "DRY-RUN: geth 1.17 does not run yet (start.sh starts it); then read finality, balances, supply$( ((after_e)) && echo ', forks at E, E+1, E+2' || true)"
   exit 0
 fi
 el_url="$(r_url "$R_EL117_HTTP_PORT")" bn_url="$(r_url "$R_BN_HTTP_PORT")" bn2_url="$(r_url "$R_BN2_HTTP_PORT")"
@@ -83,15 +87,6 @@ print(s["balances"][0] * s["validators"] * 10**9)')"
   active="$(bn_get "$bn_url" /eth/v1/beacon/states/genesis/validators |
     python3 -I -c 'import json, sys; print(sum(1 for v in json.load(sys.stdin)["data"] if v["status"].startswith("active")))')"
   [[ "$active" == "$count" ]] && ok "$active genesis validators active at epoch 0" || fail "$active of $count active at genesis"
-}
-
-check_forks() {
-  local block field
-  block="$(rpc "$el_url" eth_getBlockByNumber '["latest",false]')"
-  for field in withdrawalsRoot blobGasUsed parentBeaconBlockRoot requestsHash; do
-    [[ -n "$(json_get "$field" <<< "$block" 2> /dev/null)" ]] && ok "head block has $field" ||
-      fail "head block lacks $field: a fork at E is not active"
-  done
 }
 
 check_finality

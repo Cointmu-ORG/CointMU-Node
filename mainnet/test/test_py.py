@@ -160,24 +160,49 @@ class ChainConfig(unittest.TestCase):
     def test_genesis_json_keeps_header_and_sets_times(self):
         base = json.loads((REPO / "genesis.json").read_text())
         freeze = {"timestamp": 1000, "block": 252, "total_difficulty": "123456789012345678901234567890"}
-        out = chain_config.render_genesis(base, DEVNET_GENESIS, freeze, 2000, 12, "0x" + "42" * 20)
+        out = chain_config.render_genesis(base, DEVNET_GENESIS, freeze, 2000, (12, 13, 14), "0x" + "42" * 20)
         self.assertEqual(out["alloc"], base["alloc"])
         self.assertEqual({k: v for k, v in out.items() if k != "config"}, {k: v for k, v in base.items() if k != "config"})
         cfg = out["config"]
         self.assertEqual(cfg["terminalTotalDifficulty"], 123456789012345678901234567890)
         self.assertEqual(cfg["shanghaiTime"], 2000 + 192)
         self.assertEqual(cfg["mergeNetsplitBlock"], 253, "first PoS block, or geth 1.17 builds it as PoW")
-        for key in ("cancunTime", "pragueTime", "osakaTime", "bpo1Time", "bpo2Time"):
-            self.assertEqual(cfg[key], 2000 + 12 * 192)
+        self.assertEqual(cfg["cancunTime"], 2000 + 12 * 192)
+        self.assertEqual(cfg["pragueTime"], 2000 + 13 * 192)
+        for key in ("osakaTime", "bpo1Time", "bpo2Time"):
+            self.assertEqual(cfg[key], 2000 + 14 * 192)
         self.assertEqual(cfg["chainId"], 1912)
         with self.assertRaises(SystemExit):
-            chain_config.render_genesis(base, DEVNET_GENESIS, {"timestamp": 3000, "total_difficulty": "1"}, 2000, 12, "0x")
+            chain_config.render_genesis(base, DEVNET_GENESIS, {"timestamp": 3000, "total_difficulty": "1"}, 2000, (12, 13, 14), "0x")
+
+    def test_two_forks_in_one_epoch_refused(self):
+        """Nimbus v26.11.2 exits at start on such a config (Rehearsal 1, gate G12)."""
+        for epochs in ((12, 12, 12), (12, 13, 13), (12, 12, 13), (13, 12, 14), (1, 2, 3)):
+            with self.assertRaises(SystemExit, msg=str(epochs)):
+                chain_config.render_genesis({"config": {}}, DEVNET_GENESIS, {"timestamp": 1, "block": 1, "total_difficulty": "1"},
+                                            2000, epochs, "0x")
+
+    def test_check_forks_compares_both_rendered_files(self):
+        base = json.loads((REPO / "genesis.json").read_text())
+        freeze = {"timestamp": 1000, "block": 252, "total_difficulty": "1"}
+        genesis = chain_config.render_genesis(base, DEVNET_GENESIS, freeze, 2000, (12, 13, 14), "0x" + "42" * 20)
+        template = (REPO / "devnet/chain-config/config.yaml").read_text()
+        epochs = {"CAPELLA_FORK_EPOCH": "1", "DENEB_FORK_EPOCH": "12", "ELECTRA_FORK_EPOCH": "13", "FULU_FORK_EPOCH": "14"}
+        good = chain_config.render_config_yaml(template, epochs, 14)
+        self.assertEqual(chain_config.check_forks(genesis, good, 2000), [])
+        for key in epochs:
+            bad = chain_config.render_config_yaml(template, dict(epochs, **{key: "9"}), 14)
+            self.assertTrue(any(key in p for p in chain_config.check_forks(genesis, bad, 2000)), key)
+        self.assertEqual(len(chain_config.check_forks(genesis, chain_config.render_config_yaml(template, epochs, 12), 2000)), 1)
+        self.assertEqual(len(chain_config.check_forks(genesis, good, 2001)), 6)
 
     def test_e_window(self):
         jan13 = 1799798400  # 2027-01-13T00:00:00Z
-        chain_config.check_e_window(jan13, 1000, "2027-01-15T00:00:00Z", "2027-01-18T00:00:00Z")
+        chain_config.check_e_window(jan13, 1000, 1002, "2027-01-15T00:00:00Z", "2027-01-18T00:00:00Z")
         with self.assertRaises(SystemExit):
-            chain_config.check_e_window(jan13, 10, "2027-01-15T00:00:00Z", "2027-01-18T00:00:00Z")
+            chain_config.check_e_window(jan13, 10, 12, "2027-01-15T00:00:00Z", "2027-01-18T00:00:00Z")
+        with self.assertRaises(SystemExit, msg="Osaka after the window"):
+            chain_config.check_e_window(jan13, 2249, 2251, "2027-01-15T00:00:00Z", "2027-01-18T00:00:00Z")
 
 
 class BeaconState(unittest.TestCase):

@@ -6,10 +6,15 @@
       BLOB_SCHEDULE_EPOCH=E sets the single BLOB_SCHEDULE entry (BPO1 and BPO2 together, so BPO2's
       maximum) at epoch E.
   chain_config.py genesis-json --base B --blob-template D --freeze F --genesis-time T
-                               --e-epoch E --deposit-contract A --out O [--e-window START END]
+                               --e-epoch E --prague-epoch P --osaka-epoch O --deposit-contract A
+                               --out O [--e-window START END]
       genesis.json = today's 1912 genesis (same alloc and header, so the same genesis hash) plus the
-      fork fields. Asserts every EL time equals its CL epoch time, timestamp(N) < genesis time,
-      and, with --e-window, that time(E) lies in the window and at least a day after time(1).
+      fork fields: Cancun at E, Prague at P, Osaka and BPO1/2 at O. Asserts 1 < E < P < O (Nimbus
+      refuses a config with two of these forks in one epoch), timestamp(N) < genesis time, and,
+      with --e-window, that E..O lie in the window and E at least a day after time(1).
+  chain_config.py check-forks --genesis-json G --config-yaml C --genesis-time T
+      Reads both rendered files back: every EL fork time = genesis time + its CL epoch x 192 s, and
+      the blob schedule starts with Fulu.
 """
 import argparse
 import json
@@ -23,6 +28,11 @@ SLOTS_PER_EPOCH = 32
 SECONDS_PER_EPOCH = SLOT_SECONDS * SLOTS_PER_EPOCH
 DAY_SECONDS = 86400
 BPO2_MAX_BLOBS = 21
+# Each EL fork time in genesis.json and the config.yaml epoch it must match.
+EL_CL_FORKS = {
+    "shanghaiTime": "CAPELLA_FORK_EPOCH", "cancunTime": "DENEB_FORK_EPOCH", "pragueTime": "ELECTRA_FORK_EPOCH",
+    "osakaTime": "FULU_FORK_EPOCH", "bpo1Time": "FULU_FORK_EPOCH", "bpo2Time": "FULU_FORK_EPOCH",
+}
 
 
 def epoch_time(genesis_time: int, epoch: int) -> int:
@@ -52,33 +62,52 @@ def cmd_config_yaml(args) -> int:
     return 0
 
 
-def render_genesis(base: dict, blob_template: dict, freeze: dict, genesis_time: int, e_epoch: int,
-                   deposit_contract: str) -> dict:
+def render_genesis(base: dict, blob_template: dict, freeze: dict, genesis_time: int,
+                   fork_epochs: tuple[int, int, int], deposit_contract: str) -> dict:
+    """fork_epochs: Cancun, Prague, Osaka."""
     out = json.loads(json.dumps(base))
-    time_1, time_e = epoch_time(genesis_time, 1), epoch_time(genesis_time, e_epoch)
+    cancun, prague, osaka = (epoch_time(genesis_time, epoch) for epoch in fork_epochs)
     if not int(freeze["timestamp"]) < genesis_time:
         raise SystemExit(f"timestamp(N) {freeze['timestamp']} is not before genesis time {genesis_time}")
-    if e_epoch <= 1:
-        raise SystemExit("E must be after epoch 1 (Shanghai/Capella)")
+    if not 1 < fork_epochs[0] < fork_epochs[1] < fork_epochs[2]:
+        raise SystemExit(f"Cancun, Prague, Osaka epochs {fork_epochs} must rise one by one after epoch 1 (Shanghai)")
     out["config"].update({
         "terminalTotalDifficulty": int(freeze["total_difficulty"]),
         # geth 1.17 decides "post-merge" by TTD == 0, this block or Shanghai, not by total
         # difficulty: without it, blocks before Shanghai are built as PoW and every one is invalid.
         "mergeNetsplitBlock": int(freeze["block"]) + 1,
-        "shanghaiTime": time_1,
-        "cancunTime": time_e, "pragueTime": time_e, "osakaTime": time_e,
-        "bpo1Time": time_e, "bpo2Time": time_e,
+        "shanghaiTime": epoch_time(genesis_time, 1),
+        "cancunTime": cancun, "pragueTime": prague, "osakaTime": osaka,
+        "bpo1Time": osaka, "bpo2Time": osaka,
         "blobSchedule": blob_template["config"]["blobSchedule"],
         "depositContractAddress": deposit_contract,
     })
     return out
 
 
-def check_e_window(genesis_time: int, e_epoch: int, start: str, end: str) -> None:
-    time_e = epoch_time(genesis_time, e_epoch)
+def check_forks(genesis: dict, config_yaml: str, genesis_time: int) -> list[str]:
+    """The mismatches between the rendered EL times and CL epochs; empty when all match."""
+    epochs = {k: int(v) for k, v in re.findall(r"^([A-Z]+_FORK_EPOCH): *(\d+)", config_yaml, re.M)}
+    problems = [f"{el} {genesis['config'][el]} is not {cl} {epochs[cl]} = {epoch_time(genesis_time, epochs[cl])}"
+                for el, cl in EL_CL_FORKS.items() if genesis["config"][el] != epoch_time(genesis_time, epochs[cl])]
+    blob_epochs = [int(e) for e in re.findall(r"^  - EPOCH: (\d+)$", config_yaml, re.M)]
+    if blob_epochs != [epochs["FULU_FORK_EPOCH"]]:
+        problems.append(f"BLOB_SCHEDULE epochs {blob_epochs} are not FULU_FORK_EPOCH {epochs['FULU_FORK_EPOCH']}")
+    return problems
+
+
+def cmd_check_forks(args) -> int:
+    problems = check_forks(json.loads(Path(args.genesis_json).read_text()), Path(args.config_yaml).read_text(), args.genesis_time)
+    for problem in problems:
+        print(problem, file=sys.stderr)
+    return 1 if problems else 0
+
+
+def check_e_window(genesis_time: int, e_epoch: int, last_epoch: int, start: str, end: str) -> None:
+    time_e, time_last = epoch_time(genesis_time, e_epoch), epoch_time(genesis_time, last_epoch)
     lo, hi = (int(datetime.fromisoformat(x.replace("Z", "+00:00")).timestamp()) for x in (start, end))
-    if not lo <= time_e < hi:
-        raise SystemExit(f"time(E) {time_e} is outside the window {start} .. {end}")
+    if not lo <= time_e <= time_last < hi:
+        raise SystemExit(f"fork times {time_e} .. {time_last} are outside the window {start} .. {end}")
     if time_e - epoch_time(genesis_time, 1) < DAY_SECONDS:
         raise SystemExit("time(E) is less than one day after time(1)")
 
@@ -88,8 +117,9 @@ def cmd_genesis_json(args) -> int:
     blob_template = json.loads(Path(args.blob_template).read_text())
     freeze = json.loads(Path(args.freeze).read_text())
     if args.e_window:
-        check_e_window(args.genesis_time, args.e_epoch, *args.e_window)
-    out = render_genesis(base, blob_template, freeze, args.genesis_time, args.e_epoch, args.deposit_contract)
+        check_e_window(args.genesis_time, args.e_epoch, args.osaka_epoch, *args.e_window)
+    fork_epochs = (args.e_epoch, args.prague_epoch, args.osaka_epoch)
+    out = render_genesis(base, blob_template, freeze, args.genesis_time, fork_epochs, args.deposit_contract)
     Path(args.out).write_text(json.dumps(out, indent=2) + "\n")
     return 0
 
@@ -104,11 +134,16 @@ def main() -> int:
     gen = sub.add_parser("genesis-json")
     for flag in ("--base", "--blob-template", "--freeze", "--deposit-contract", "--out"):
         gen.add_argument(flag, required=True)
-    gen.add_argument("--genesis-time", type=int, required=True)
-    gen.add_argument("--e-epoch", type=int, required=True)
+    for flag in ("--genesis-time", "--e-epoch", "--prague-epoch", "--osaka-epoch"):
+        gen.add_argument(flag, type=int, required=True)
     gen.add_argument("--e-window", nargs=2, metavar=("START", "END"))
+    chk = sub.add_parser("check-forks")
+    chk.add_argument("--genesis-json", required=True)
+    chk.add_argument("--config-yaml", required=True)
+    chk.add_argument("--genesis-time", type=int, required=True)
     args = parser.parse_args()
-    return {"config-yaml": cmd_config_yaml, "genesis-json": cmd_genesis_json}[args.cmd](args)
+    commands = {"config-yaml": cmd_config_yaml, "genesis-json": cmd_genesis_json, "check-forks": cmd_check_forks}
+    return commands[args.cmd](args)
 
 
 if __name__ == "__main__":
