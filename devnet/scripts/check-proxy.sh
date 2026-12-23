@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Checks the beacon proxy allowlist from a LAN client. Read-only queries must reach Lighthouse
-# (any status except 405/400 from nginx); write and keymanager endpoints must get 405, odd raw
-# paths 400. Exits 1 on any mismatch.
+# (any status except 405/400 from nginx), and so must a small voluntary exit, the only write
+# allowed; other write and keymanager endpoints must get 405, odd raw paths 400. Exits 1 on any
+# mismatch.
 # With a pin it checks a TLS front (Phase N): the certificate's SPKI pin, no TLS below 1.2, and
 # when an RPC url is given, JSON-RPC through the TLS RPC front.
 # Usage: check-proxy.sh [beacon url] [spki pin] [rpc url]
@@ -66,8 +67,24 @@ expect reaches POST /eth/v1/beacon/states/head/validator_identities '["0"]'
 expect reaches POST "/eth/v1/beacon/rewards/attestations/$((epoch - 2))" '["0"]'
 expect reaches POST /eth/v1/beacon/rewards/sync_committee/head '["0"]'
 
-echo "-- writes, block production, keymanager: must be 405"
-for pool in attestations voluntary_exits attester_slashings proposer_slashings bls_to_execution_changes sync_committees; do
+echo "-- voluntary exit: the only write, small bodies only"
+readonly EXIT_PATH=/eth/v1/beacon/pool/voluntary_exits
+# Not a valid exit: the beacon node refuses it, so a live devnet is safe.
+expect reaches POST "$EXIT_PATH" '{}'
+printf -v big_body '%2000s' ''
+expect 413 POST "$EXIT_PATH" "\"${big_body// /1}\""
+for method in PUT DELETE PATCH; do
+  expect 405 "$method" "$EXIT_PATH" '{}'
+done
+expect 405 POST "$EXIT_PATH/" '{}'
+expect 405 POST "$EXIT_PATH/1" '{}'
+expect 405 POST "${EXIT_PATH^^}" '{}'
+expect 405 POST /eth/v2/beacon/pool/voluntary_exits '{}'
+expect 400 POST "/eth/v1/beacon/pool/attestations/../voluntary_exits" '{}'
+
+echo "-- other writes, block production, keymanager: must be 405"
+for pool in attestations attester_slashings proposer_slashings bls_to_execution_changes \
+  sync_committees payload_attestations; do
   expect 405 POST "/eth/v1/beacon/pool/$pool" '[]'
   expect 405 POST "/eth/v2/beacon/pool/$pool" '[]'
 done

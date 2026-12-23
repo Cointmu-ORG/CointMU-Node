@@ -13,9 +13,9 @@ networks, volumes and resource limits. `HOST_IP`, `RPC_PORT` and `BEACON_PORT` b
 | Validators | 64 × 32 ETH. Indices 0–59 `0x01`, 60–63 `0x02` (compounding). All withdraw to test account 0 |
 | Deposit contract | `0x00000000219ab540356cBB839Cbe05303d7705Fa` (in genesis) |
 | Execution RPC (HTTP + WS) | `http://HOST_IP:RPC_PORT`, `ws://HOST_IP:RPC_PORT`. Namespaces `eth,net,web3` only |
-| Beacon REST API (read-only) | `http://HOST_IP:BEACON_PORT` |
+| Beacon REST API (read-only, except `POST /eth/v1/beacon/pool/voluntary_exits` up to 1 KB) | `http://HOST_IP:BEACON_PORT` |
 | Same over TLS (self-signed, SPKI pin) | RPC `https://HOST_IP:TLS_RPC_PORT` (HTTP POST only), beacon `https://HOST_IP:TLS_BEACON_PORT` |
-| Second gateway, TLS (same certificate and pin) | geth-nimbus RPC `https://HOST_IP:NIMBUS_TLS_RPC_PORT` (HTTP POST only, `eth,net,web3`), Nimbus beacon `https://HOST_IP:NIMBUS_TLS_BEACON_PORT` (same read-only allowlist, `/nimbus/` denied). Both rate-limited (20 req/s per client, bursts of 100, then 429) |
+| Second gateway, TLS (same certificate and pin) | geth-nimbus RPC `https://HOST_IP:NIMBUS_TLS_RPC_PORT` (HTTP POST only, `eth,net,web3`), Nimbus beacon `https://HOST_IP:NIMBUS_TLS_BEACON_PORT` (same allowlist, `/nimbus/` denied). Both rate-limited (20 req/s per client, bursts of 100, then 429) |
 | Consensus clients | Lighthouse (beacon + 2 VCs) and Nimbus (beacon + in-process validators 56–57), each with its own geth |
 
 Versions and digests: [versions.md](versions.md). Design and plan:
@@ -32,7 +32,7 @@ config/values.env     genesis-generator overrides (chain ID, forks, slot time, v
 config/mnemonics.yaml validator ranges and withdrawal credential types
 config/geth-nimbus.toml static peer of the second geth (the first geth); untracked, written by
                       scripts/gen-geth-nimbus-config.sh from geth's node key
-nginx/                read-only beacon proxy (full allowlist in the config header) + TLS fronts,
+nginx/                beacon proxy (full allowlist in the config header) + TLS fronts,
                       and the second gateway (nimbus-gateway.conf)
 nimbus/               nimbus-prep (direct peer, trusted root) and start scripts
 host/                 DOCKER-USER firewall script + systemd unit
@@ -85,7 +85,7 @@ rsync -a --delete --exclude contracts/out --exclude contracts/cache --exclude co
 | `scripts/logs.sh [service…]` | Follows logs (`docker logs` json-file, 10 MB × 3 per container). |
 | `scripts/reset.sh [--yes]` | Wipes the chain: removes only the volumes declared in `compose.yaml`, and moves the slashing-protection DBs (both VCs and Nimbus) to `backup/reset-<time>/` in the secrets dir. Then regenerates genesis with a new timestamp and starts again. Secrets are kept, so the addresses stay the same. |
 | `scripts/seed.sh` | Test data: funds 8 test accounts with 100 ETH, sends 20 transfers, deploys CMUT and CMUNFT, mints and moves some. Addresses go to `/var/lib/cointmu-devnet/seed.json`. |
-| `scripts/check-proxy.sh [beacon url] [spki pin] [rpc url]` | Run it from a LAN client. Without a beacon url it uses `HOST_IP:BEACON_PORT` from `config/host.env`. Checks that read-only beacon queries get through, and that writes, block production and keymanager paths get 405. With an `https://` URL and a pin (first line of `tls/pins.txt`), it also checks the pin, that TLS 1.1 is refused, and the RPC front. Exits 1 on any mismatch. |
+| `scripts/check-proxy.sh [beacon url] [spki pin] [rpc url]` | Run it from a LAN client. Without a beacon url it uses `HOST_IP:BEACON_PORT` from `config/host.env`. Checks that read-only beacon queries and small voluntary exits get through, that a larger exit body gets 413, and that every other write, block production and keymanager paths get 405. `test/test-proxy.sh` runs the same checks offline against a fake beacon node. With an `https://` URL and a pin (first line of `tls/pins.txt`), it also checks the pin, that TLS 1.1 is refused, and the RPC front. Exits 1 on any mismatch. |
 | `scripts/move-validators.sh <index>…` | Moves validators from the Lighthouse vc to Nimbus. Stops the vc first, disables the keys there, exports their EIP-3076 history, and starts the vc again. Then it waits until the keys show **no liveness for the 2 epochs after the stop**, and only then imports keys and history into Nimbus and starts it. Rollback is by hand (script header). |
 | `scripts/check-interop.sh [index…]` | Lighthouse vs Nimbus: Nimbus running and not exited 129, heads ≤ 1 slot apart, same finalized checkpoint, finality lag ≤ 3 epochs, the given validators (default 56 57) live, geth-nimbus ≤ 2 blocks behind geth, free disk (warns < 5 GB). |
 | `scripts/export-chain-config.sh <dir>` | Writes config.yaml, genesis.ssz, genesis.json and empty boot files from the live genesis, and prints their sha256 and the app's chainParams. |
