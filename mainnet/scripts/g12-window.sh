@@ -2,7 +2,8 @@
 # Gate G12 (migration plan section 5): one outside, keyless Nimbus syncs through ONE rehearsal
 # beacon node. REHEARSAL ONLY: refuses on any other host.
 #   g12-window.sh [--dry-run] open    refuses unless the rehearsal is isolated and finalized past
-#                                     Osaka (E+2); bn-b must custody 128 groups since then. Restarts bn-b with a
+#                                     Osaka (E+2) and past the first sync committee period, at
+#                                     least 14 h after genesis; bn-b must custody 128 groups since then. Restarts bn-b with a
 #                                     host-IP ENR, then opens its P2P port to G12_TEST_MACHINE
 #                                     (host.env) only, and writes R_G12_BUNDLE (public chain config)
 #   g12-window.sh check               the rules, and every beacon peer: bn, bn-b, one test machine
@@ -16,6 +17,11 @@ source "$(dirname "$0")/lib.sh"
 source "$(dirname "$0")/lib-beacon.sh"
 
 readonly CUSTODY_GROUPS=128
+# For the whole first sync committee period Lighthouse v8.3.3 serves a light client update that Nimbus
+# refuses at start (Rehearsal 1), so the checkpoint must be from the second period or later.
+readonly EPOCHS_PER_SYNC_COMMITTEE_PERIOD=256
+readonly MIN_HOURS_AFTER_GENESIS=14
+readonly SECONDS_PER_HOUR=3600
 readonly BN_CONTAINER="${R_CONTAINER_PREFIX}bn-b"
 readonly FW="$MAINNET_DIR/host/rehearsal-fw.sh"
 
@@ -44,6 +50,15 @@ refuse_production_address() {
     ! grep -qwF -- "$G12_TEST_MACHINE" "$file" ||
       die "G12_TEST_MACHINE is a 1912 server: production peer in $file"
   done < <(find "$PROD_DIR" -maxdepth 3 -type f \( -name 'static-nodes.json' -o -name 'trusted-nodes.json' -o -name 'start-*.sh' \) -print0)
+}
+
+past_first_sync_period() {
+  local final genesis_time
+  final="$(finalized_epoch "$bn2_url")" genesis_time="$(pin genesis_time)"
+  ((final >= EPOCHS_PER_SYNC_COMMITTEE_PERIOD)) ||
+    die "finalized epoch $final is in the first sync committee period (needs $EPOCHS_PER_SYNC_COMMITTEE_PERIOD): open at least $MIN_HOURS_AFTER_GENESIS h after genesis"
+  (($(date +%s) >= genesis_time + MIN_HOURS_AFTER_GENESIS * SECONDS_PER_HOUR)) ||
+    die "open at least $MIN_HOURS_AFTER_GENESIS h after genesis ($(date -u -d "@$genesis_time" +%FT%TZ))"
 }
 
 past_osaka() {
@@ -140,6 +155,7 @@ case "$action" in
       r_running bn && r_running bn-b || die "bn and bn-b must run (start.sh)"
       step isolated-before still_isolated
       step past-osaka past_osaka
+      step past-first-sync-period past_first_sync_period
       step check-custody check_custody
     fi
     ((DRY_RUN)) || trap on_open_failed EXIT
