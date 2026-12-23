@@ -54,7 +54,7 @@ stop_miner() {
   local pending
   pending="$(rpc "$url" txpool_status | json_get pending)"
   [[ "$((pending))" == 0 ]] || die "$((pending)) transaction(s) pending: wait until they are mined"
-  run docker exec "$container" geth attach --exec 'miner.stop()' /data/geth.ipc > /dev/null
+  run geth_attach "$container" 'miner.stop()' > /dev/null
 }
 
 head_block() { hex_to_dec "$(rpc "$url" eth_blockNumber)"; }

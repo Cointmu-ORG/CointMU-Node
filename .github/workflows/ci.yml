@@ -96,6 +96,9 @@ jobs:
       - name: After-fork checks against a fake geth and beacon node (localhost only)
         run: mainnet/test/test-forks.sh
 
+      - name: Rehearsal deposits, freeze and re-rendered config with stub docker (localhost only)
+        run: mainnet/test/test-rehearsal-steps.sh
+
   gitleaks:
     runs-on: ubuntu-24.04
     timeout-minutes: 10

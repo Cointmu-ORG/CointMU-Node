@@ -57,7 +57,7 @@ send_missing() {
     if grep -qix -- "$pubkey" "$work/done.txt"; then continue; fi
     if ((DRY_RUN)); then log "DRY-RUN: deposit $pubkey"; continue; fi
     hash="$(cast_send --async --nonce "$nonce" --rpc-url "$url" --mnemonic /secrets/throwaway-mnemonic.txt \
-      --mnemonic-index 0 --value "$DEPOSIT_VALUE" "$DEPOSIT_CONTRACT_ADDRESS" \
+      --mnemonic-index 0 --gas-limit "$DEPOSIT_GAS_LIMIT" --value "$DEPOSIT_VALUE" "$DEPOSIT_CONTRACT_ADDRESS" \
       'deposit(bytes,bytes,bytes,bytes32)' "$pubkey" "$creds" "$sig" "$root")"
     echo "$hash" >> "$work/hashes.txt"
     sent=$((sent + 1)) nonce=$((nonce + 1))

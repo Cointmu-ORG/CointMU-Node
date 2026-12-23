@@ -73,7 +73,7 @@ check_sends() {
 check_isolation() {
   local args flag peers
   [[ "$(rpc "$url" net_peerCount)" == 0x0 ]] && ok "net_peerCount 0" || fail "net_peerCount is not 0"
-  peers="$(docker exec "$container" geth attach --exec 'admin.peers.length' /data/geth.ipc 2> /dev/null || echo unknown)"
+  peers="$(geth_attach "$container" 'admin.peers.length' 2> /dev/null || echo unknown)"
   [[ "$peers" == 0 ]] && ok "admin.peers empty" || fail "admin.peers: $peers"
   args=" $(docker inspect -f '{{join .Args " "}}' "$container") "
   for flag in "${REQUIRED_FLAGS[@]}"; do

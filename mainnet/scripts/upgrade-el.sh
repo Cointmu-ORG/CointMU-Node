@@ -11,7 +11,9 @@
 #
 #   upgrade-el.sh [--dry-run] --rehearsal --path direct|import
 # Production runs per server on Jan 5-12 and comes with the Rehearsal 2 scripts.
-# Idempotent: a path whose datadir passed before is only re-checked.
+# Idempotent: a path whose datadir passed before is only re-checked. After another render
+# (render-chain-config.sh --force) `geth init` first gives it the new fork times. A datadir that
+# start.sh already ran is past N and fails the check: use rehearsal-wipe.sh --rewind then.
 set -euo pipefail
 source "$(dirname "$0")/lib.sh"
 
@@ -124,8 +126,8 @@ stop_check_node() {
 
 record_path() {
   ((DRY_RUN)) && return
-  touch "$target/.passed"
-  if [[ "$path" == direct || ! -e "$REHEARSAL_DIR/el117-direct/.passed" ]]; then
+  chain_genesis_sha > "$target/.passed"
+  if [[ "$path" == direct ]] || ! made_for_genesis "$REHEARSAL_DIR/el117-direct/.passed"; then
     echo "$target" > "$STATE_DIR/el117-datadir"
   fi
   log "start.sh will use $(cat "$STATE_DIR/el117-datadir")"
@@ -133,8 +135,11 @@ record_path() {
 
 # A failed check must not leave the check node running on the datadir.
 trap '((DRY_RUN)) || docker rm -f "${R_CONTAINER_PREFIX}el117-check" > /dev/null 2>&1 || true' EXIT
-if [[ ! -e "$target/.passed" ]]; then
-  if [[ "$path" == direct ]]; then
+if ! made_for_genesis "$target/.passed"; then
+  if [[ -e "$target/.passed" ]]; then
+    log "$target was upgraded for another genesis.json: geth init with the current one"
+    step geth-init geth_init
+  elif [[ "$path" == direct ]]; then
     step direct-copy prepare_direct
     step geth-init geth_init
   else

@@ -555,7 +555,9 @@ Deposits (real 1912, **Jan 3–4, after the R2 copy is taken**, before the freez
 
    A deposit with a bad signature is ignored at genesis, and its 32 CMU stay locked in the
    contract.
-2. The maintainers send `deposit()` with 32 CMU per validator from `DEPOSIT_FUNDERS`. The script
+2. The maintainers send `deposit()` with 32 CMU per validator from `DEPOSIT_FUNDERS`, each with a
+   **fixed gas limit of 200,000**, never a wallet's estimate: in Rehearsal 1, 23 of 63 deposits sent
+   with an estimate ran out of gas (highest use 84,702). The script
    prints the calldata; the maintainers sign in their own wallets. No server key signs it.
 3. `verify-deposits.sh` (read-only) reads the `DepositEvent` logs and checks:
    - every expected pubkey appears once, with amount 32 CMU;

@@ -60,7 +60,7 @@ that. The script refuses when Docker is already there from another source or at 
 | `scripts/` | the steps below; `lib.sh` is shared |
 | `test-machine/g12-nimbus.sh` | gate G12 on the test machine: the outside, keyless Nimbus |
 | `scripts/py/` | standard-library helpers (keccak, RLP, deposits, chain config, BeaconState patch, balance sample) |
-| `test/` | offline tests: `test_py.py` and `test-scripts.sh`, `test-g12.sh`, `test-forks.sh` (fake RPC, stub docker and iptables) |
+| `test/` | offline tests: `test_py.py` and `test-scripts.sh`, `test-g12.sh`, `test-forks.sh`, `test-rehearsal-steps.sh` (fake RPC, stub docker and iptables) |
 | `guard/` | keyless-sender guard (PR #9) |
 
 ## Rehearsal 1 runbook (srv-c, Dec 23 UTC)
@@ -110,13 +110,19 @@ same freeze: it archives the results, then removes the PoS containers, their dat
 config. The frozen copy, the export, the deposits, the keys and production stay. Then run steps 10 to
 13 without a pause: genesis is `R_GENESIS_DELAY_SECONDS` after step 10.
 
+If genesis was missed before step 13 ran, `scripts/render-chain-config.sh --rehearsal --force` and then
+steps 11 and 12 again are enough: they give the upgraded datadirs the new fork times. `start.sh`
+refuses a datadir upgraded for another `genesis.json`.
+
 ### Step 17: the G12 window
 
 1. Set `G12_TEST_MACHINE` in `host.env` to the address `srv-c` sees, read on the day from an SSH
    session of the test machine: `echo "${SSH_CONNECTION%% *}"`. Behind a NAT gateway this is the
    gateway's address, which other machines share: `g12-window.sh check` then still allows only one
    outside peer. Keep the window short.
-2. `scripts/g12-window.sh open`. It needs finality past Osaka (`E`+2), about 55 minutes after genesis (`E` = 12).
+2. `scripts/g12-window.sh open`. It needs finality past Osaka (`E`+2) and a finalized epoch
+   of 256 or later, and refuses less than **14 hours after genesis**: before that, Nimbus refuses the light client
+   data Lighthouse serves for the first sync committee period (Rehearsal 1).
 3. On the test machine, follow the header of `test-machine/g12-nimbus.sh`. During the sync, run
    `scripts/g12-window.sh check` on `srv-c`.
 4. `scripts/g12-window.sh close`, also when the test failed.
@@ -128,6 +134,7 @@ python3 -I mainnet/test/test_py.py
 mainnet/test/test-scripts.sh
 mainnet/test/test-g12.sh
 mainnet/test/test-forks.sh
+mainnet/test/test-rehearsal-steps.sh
 git ls-files -z '*.sh' | xargs -0 shellcheck -x --source-path=SCRIPTDIR --severity=warning
 ```
 

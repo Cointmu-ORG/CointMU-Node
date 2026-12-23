@@ -48,13 +48,15 @@ else
   genesis_time="$(sed -n 's/^genesis_time=//p' "$CC_DIR/pins.txt")"
   n="$(json_get block < "$STATE_DIR/freeze.json")"
 fi
+((DRY_RUN)) || made_for_genesis "$datadir/.passed" ||
+  die "$datadir was upgraded for another genesis.json (old fork times): run upgrade-el.sh again"
 (($(date +%s) < genesis_time)) || r_running bn || die "genesis time $genesis_time has passed: re-render with --force"
 
-# The other upgraded datadir when both upgrade paths passed, else a copy of pair 1's.
+# The other upgraded datadir when both upgrade paths passed for this genesis.json, else a copy of pair 1's.
 second_datadir() {
   local other
   for other in "$REHEARSAL_DIR/el117-direct" "$REHEARSAL_DIR/el117-import"; do
-    [[ "$other" != "$datadir" && -e "$other/.passed" ]] && { echo "$other"; return; }
+    [[ "$other" != "$datadir" ]] && made_for_genesis "$other/.passed" && { echo "$other"; return; }
   done
   echo "$REHEARSAL_DIR/el117-b"
 }
@@ -62,12 +64,12 @@ datadir2="$(second_datadir)"
 
 copy_second_datadir() {
   [[ "$datadir2" == "$REHEARSAL_DIR/el117-b" ]] || { log "pair 2 uses $datadir2"; return; }
-  [[ -e "$datadir2/.copied" ]] && return
+  made_for_genesis "$datadir2/.copied" && return
   ! r_running el117 || die "el117 runs, so its datadir is past N: pair 2 can only be copied before the first start"
   run install -d -m 750 -o "$REHEARSAL_USER" -g "$REHEARSAL_USER" "$datadir2"
   run rsync -a --delete --exclude LOCK "$datadir/geth/" "$datadir2/geth/"
   run chown -R "$REHEARSAL_USER:$REHEARSAL_USER" "$datadir2"
-  run touch "$datadir2/.copied"
+  ((DRY_RUN)) || chain_genesis_sha > "$datadir2/.copied"
 }
 
 jwt_secret() {
