@@ -273,7 +273,15 @@ expect "backup refuses while geth runs" 1 "copy of a running database" backup cr
 rm "$work/geth-running"
 echo 'geth --nodekeyhex abcd' > "$prod/start-old.sh"
 expect "backup refuses a script with a key in it" 1 "start-old.sh mentions a key" backup create --out "$work/backup"
-rm -r "$prod/start-old.sh" "$work/backup"
+expect "backup --dry-run finds that script too" 1 "start-old.sh mentions a key" backup create --dry-run --out "$work/backup"
+expect "and writes nothing" 0 "" absent "$work/backup"
+rm "$prod/start-old.sh"
+expect "backup --dry-run passes a clean kit" 0 "DRY-RUN: archive node-data, miner-data" backup create --dry-run --out "$work/backup"
+if [[ $EUID != 0 ]]; then # root reads every file
+  chmod 000 "$prod/start-node.sh"
+  expect "backup --dry-run does not pass a script it cannot read" 1 "cannot read .*start-node.sh" backup create --dry-run --out "$work/backup"
+  chmod 755 "$prod/start-node.sh"
+fi
 expect "backup create" 0 "Not included: 6 key file" backup create --out "$work/backup"
 expect "backup does not overwrite" 1 "exists already" backup create --out "$work/backup"
 archived() { for a in "$work"/backup/*.tar.zst; do tar --zstd -tf "$a"; done; }

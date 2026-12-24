@@ -149,7 +149,9 @@ node only. No date is in the scripts.
 - `srv-a` has Docker (`host/install-docker.sh --check`): the read-only node runs there.
 - Dry run on every server, which only reads: `scripts/freeze.sh --dry-run --production close-p2p`
   and `stop-miner`. The first lists the outside peers, says whether outside miners are active, and
-  shows that the server's kernel accepts the firewall rules (important on `srv-b`, a container).
+  shows that the server's kernel accepts the firewall rules (important on `srv-b`, a container) and
+  that the PM2 unit exists that the firewall must start before.
+- `scripts/backup.sh --dry-run create` on every server: it stops when a kit script mentions a key.
 
 | # | Where | Command | Result |
 |---|---|---|---|

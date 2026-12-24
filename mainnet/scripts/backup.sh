@@ -6,7 +6,8 @@
 #   backup.sh [--dry-run] create [--out <dir>]
 #       after `freeze.sh --production stop`: <datadir>.tar.zst for the node and the miner (chaindata,
 #       static peers), kit.tar.zst (scripts, PM2 ecosystem, genesis, geth binary, nginx site),
-#       freeze.json, balances-N.json if present, and SHA256SUMS
+#       freeze.json, balances-N.json if present, and SHA256SUMS. Refuses a kit file that mentions a
+#       key; --dry-run, before the freeze, checks that too
 #   backup.sh verify <dir>              every file matches SHA256SUMS and none is missing or extra.
 #       Works on any machine: copy this one file along with the backup
 #   backup.sh [--dry-run] restore-test <dir> --sample <balances-N.json>
@@ -82,16 +83,27 @@ pack_datadir() {
 # geth_binary : the file PROD_GETH_BIN runs, also when it is only a name on the PATH.
 geth_binary() { realpath "$(command -v "$PROD_GETH_BIN")"; }
 
-pack_kit() {
-  local stage="$out/.kit" name file
-  install -d "$stage/kit" "$stage/bin"
+# list_kit : sets kit_files. A key inside one of them would leave with the archive, so it is refused.
+list_kit() {
+  local name file found
+  kit_files=()
+  [[ -r "$PROD_DIR" && -x "$PROD_DIR" ]] || die "cannot read $PROD_DIR"
   for name in "${KIT_NAMES[@]}"; do
     while IFS= read -r -d '' file; do
-      # A key inside a script would leave with the archive.
-      ! grep -qiE -- 'nodekeyhex|private.?key|mnemonic' "$file" || die "$file mentions a key: check it by hand"
-      cp -p "$file" "$stage/kit/"
+      found=0
+      grep -qiE -- 'nodekeyhex|private.?key|mnemonic' "$file" || found=$?
+      ((found != 0)) || die "$file mentions a key: check it by hand"
+      ((found == 1)) || die "cannot read $file"
+      kit_files+=("$file")
     done < <(find "$PROD_DIR" -maxdepth 1 -type f -name "$name" -print0)
   done
+  ((${#kit_files[@]})) || die "no kit files in $PROD_DIR"
+}
+
+pack_kit() {
+  local stage="$out/.kit"
+  install -d "$stage/kit" "$stage/bin"
+  cp -p "${kit_files[@]}" "$stage/kit/"
   cp "$(geth_binary)" "$stage/bin/geth"
   if [[ -s "$MAINNET_STATE_DIR/gateway-original.conf" ]]; then cp "$MAINNET_STATE_DIR/gateway-original.conf" "$stage/nginx-rpc.conf"; fi
   tar --zstd -cf "$out/kit.tar.zst" -C "$stage" .
@@ -110,6 +122,7 @@ create() {
   local datadir
   [[ -e "$MAINNET_STATE_DIR/freeze-steps/stop" ]] || ((DRY_RUN)) || die "this server is not frozen: freeze.sh --production stop comes first"
   ! prod_geth_running || ((DRY_RUN)) || die "geth of $PROD_USER runs: a copy of a running database is not usable"
+  list_kit
   if ((DRY_RUN)); then log "DRY-RUN: archive $PROD_NODE_DATADIR, $PROD_MINER_DATADIR and the kit into $out"; return; fi
   [[ ! -e "$out" ]] || die "$out exists already: it is not overwritten"
   install -d -m 700 "$out"
