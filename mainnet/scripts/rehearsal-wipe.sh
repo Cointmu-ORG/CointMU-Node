@@ -100,8 +100,13 @@ remove_files() {
 }
 
 remove_user_and_firewall() {
-  if ((DRY_RUN)); then "$MAINNET_DIR/host/rehearsal-fw.sh" --dry-run remove; else
-    "$MAINNET_DIR/host/rehearsal-fw.sh" remove; fi
+  if ((DRY_RUN)); then
+    "$MAINNET_DIR/host/rehearsal-fw.sh" --dry-run remove
+    "$MAINNET_DIR/host/p2p-fw.sh" --rehearsal --dry-run remove
+  else
+    "$MAINNET_DIR/host/rehearsal-fw.sh" remove
+    "$MAINNET_DIR/host/p2p-fw.sh" --rehearsal remove
+  fi
   if id "$REHEARSAL_USER" > /dev/null 2>&1; then run userdel "$REHEARSAL_USER"; fi
 }
 
@@ -131,6 +136,7 @@ verify() {
       ! "$ipt" -nL "$chain" > /dev/null 2>&1 || { log "LEFT: $ipt chain $chain"; left=1; }
     done
   done
+  ! nft list table inet cmu_p2p_rehearsal > /dev/null 2>&1 || { log "LEFT: nft table cmu_p2p_rehearsal"; left=1; }
   if [[ -s "$UID_RECORD" ]]; then
     uid="$(cat "$UID_RECORD")"
     found="$(find / -xdev -uid "$uid" -print -quit 2> /dev/null || true)"

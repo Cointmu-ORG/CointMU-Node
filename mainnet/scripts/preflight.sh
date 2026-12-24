@@ -4,7 +4,7 @@
 #   preflight.sh [--dry-run] [--rehearsal] [--after-freeze] [--after-genesis]
 #     --rehearsal      srv-c rehearsal host: the rehearsal guard, its disk factor, the pinned images
 #                      and its firewall (once rehearsal-setup.sh applied it)
-#     --after-freeze   the keyless-sender guard no longer runs (plan 4.2 step 1)
+#     --after-freeze   the P2P firewall must be on; the keyless-sender guard no longer runs (plan 4.2)
 #     --after-genesis  the alert cron must be installed and fresh (plan 4.7)
 set -euo pipefail
 source "$(dirname "$0")/lib.sh"
@@ -146,10 +146,10 @@ check_firewall() {
     else fail "rehearsal firewall missing or wrong (host/rehearsal-fw.sh check)"; fi
     return
   fi
-  # shortcut: the production P2P rule set comes with host/ in the Rehearsal 2 scripts; until then
-  # the chain named in host.env must exist.
-  [[ -n "${P2P_FW_CHAIN:-}" ]] && iptables -nL "$P2P_FW_CHAIN" > /dev/null 2>&1 &&
-    ok "P2P firewall chain $P2P_FW_CHAIN present" || fail "P2P firewall chain '${P2P_FW_CHAIN:-}' missing (P2P_FW_CHAIN in host.env)"
+  # Until freeze step 3 outside nodes must still connect.
+  if ((!after_freeze)); then ok "P2P firewall: due at freeze step 3, checked with --after-freeze"
+  elif "$MAINNET_DIR/host/p2p-fw.sh" check > /dev/null 2>&1; then ok "P2P firewall in place"
+  else fail "P2P firewall missing or wrong (host/p2p-fw.sh check)"; fi
 }
 
 check_images() {
@@ -159,6 +159,14 @@ check_images() {
     docker image inspect "$image" > /dev/null 2>&1 || missing+=" ${image%@*}"
   done
   [[ -z "$missing" ]] && ok "pinned images present" || ok "pinned images to pull by rehearsal-setup.sh:$missing"
+}
+
+# What the freeze and the backup need on every server.
+check_tools() {
+  local tool
+  for tool in nft zstd rsync unshare ip; do
+    command -v "$tool" > /dev/null && ok "$tool installed" || fail "$tool missing: install its package (nftables, zstd, rsync, util-linux, iproute2)"
+  done
 }
 
 check_guard() {
@@ -177,6 +185,7 @@ check_geth
 check_ups
 check_firewall
 ((rehearsal)) && check_images
+((rehearsal)) || check_tools
 ((after_freeze)) || check_guard
 ((after_genesis)) && check_alert_cron
 ((fails == 0)) || die "preflight: $fails check(s) FAILED"
