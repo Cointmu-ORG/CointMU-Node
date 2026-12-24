@@ -5,6 +5,7 @@ repository (validator_manager/test_vectors, ethstaker-deposit-cli 1.3.0 output f
 """
 import hashlib
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -203,6 +204,20 @@ class ChainConfig(unittest.TestCase):
             chain_config.check_e_window(jan13, 10, 12, "2027-01-15T00:00:00Z", "2027-01-18T00:00:00Z")
         with self.assertRaises(SystemExit, msg="Osaka after the window"):
             chain_config.check_e_window(jan13, 2249, 2251, "2027-01-15T00:00:00Z", "2027-01-18T00:00:00Z")
+
+
+class ForkVersions(unittest.TestCase):
+    def test_production_versions_are_set_and_unique(self):
+        """R19: a deposit signed for one network must not be valid on another."""
+        env = (MAINNET / "config/fork-schedule.env").read_text()
+        production = re.findall(r"^[A-Z]+_FORK_VERSION=(0x[0-9a-f]{8})$", env, re.M)
+        rehearsal = re.findall(r"^R_[A-Z]+_FORK_VERSION=(0x[0-9a-f]{8})$", env, re.M)
+        devnet = re.findall(r"^\w+_FORK_VERSION: (0x[0-9a-f]{8})$",
+                            (REPO / "devnet/chain-config/config.yaml").read_text(), re.M)
+        self.assertEqual((len(production), len(rehearsal)), (7, 7))
+        self.assertGreaterEqual(len(devnet), 7)
+        everything = production + rehearsal + devnet
+        self.assertEqual(len(set(everything)), len(everything))
 
 
 class BeaconState(unittest.TestCase):

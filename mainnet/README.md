@@ -50,7 +50,7 @@ that. The script refuses when Docker is already there from another source or at 
 | `config/host.env.example` | host-only values: label, host name, machine id, production node paths, P2P ports, deployer address, UPS |
 | `config/deposits.env.example` | `WITHDRAWAL_ADDRESS`, `DEPOSIT_FUNDERS` (rule R24) |
 | `config/rehearsal.env` | the rehearsal user, dirs and loopback ports |
-| `config/fork-schedule.env` | slot time, fork epochs, rehearsal fork versions; production fork versions stay empty until fixed (R19) |
+| `config/fork-schedule.env` | slot time, fork epochs, rehearsal fork versions; production fork versions, fixed on Dec 23 (R19) |
 | `config/images.env` | pinned images (digests) |
 | `config/docker.env` | pinned Docker Engine version and Docker's apt key |
 | `config/requirements-bls.txt` | hash-pinned `py_ecc` for the BLS check of deposit data |
