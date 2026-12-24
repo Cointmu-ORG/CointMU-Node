@@ -46,10 +46,16 @@ for _ in $(seq 50); do probe tcp 127.0.0.1 "$P2P" && probe tcp "$MESH" "$REMOTE_
 cp -R "$mainnet" "$work/mainnet"
 sed -i -e "s#^readonly CONF_DIR=.*#readonly CONF_DIR=$work/etc#" -e "s#^readonly UNIT_DIR=.*#readonly UNIT_DIR=$work/units#" "$work/mainnet/host/p2p-fw.sh"
 mkdir -p "$work/units"
-printf '#!/usr/bin/env bash\necho "$*" >> "%s/systemctl-calls"\n' "$work" > "$work/bin/systemctl"
+cat > "$work/bin/systemctl" << EOF
+#!/usr/bin/env bash
+echo "\$*" >> "$work/systemctl-calls"
+# Like systemd: \`show\` exits 0 for a missing unit too.
+[[ "\$1" != show ]] || { [[ "\${*: -1}" == "\$(cat "$work/pm2-unit")" ]] && echo loaded || echo not-found; }
+EOF
 chmod +x "$work/bin/systemctl"
 host_env srv-a
 printf 'PROD_USER=%s\nMESH_SERVERS="%s 192.0.2.13"\n' "$geth_user" "$MESH" >> "$work/config/host.env"
+echo pm2-other.service > "$work/pm2-unit"
 fw() { "$work/mainnet/host/p2p-fw.sh" "$@"; }
 
 all_open() {
@@ -63,6 +69,10 @@ all_open() {
 
 expect "without the firewall everything connects" 0 "" all_open
 expect "check fails before apply" 1 "is not loaded" fw check
+expect "apply refuses without the geth user's PM2 unit" 1 "no pm2-$geth_user.service" fw apply
+expect "and so does its --dry-run" 1 "no pm2-$geth_user.service" fw --dry-run apply
+expect "and loads nothing" 1 "is not loaded" fw check
+echo "pm2-$geth_user.service" > "$work/pm2-unit"
 expect "apply --dry-run prints the rules" 0 "tcp dport \{ 30303,30304 \} jump p2p_in" fw --dry-run apply
 expect "and loads none" 1 "is not loaded" fw check
 there python3 -I "$work/probe.py" hold "$SERVER" "$P2P" "$STRANGER" "$work/go" > "$work/hold" & hold=$!
@@ -92,6 +102,9 @@ fi
 
 expect "the boot unit loads the same rules before PM2 and is required by it" 0 "^3$" \
   grep -cE "^ExecStart=.*nft -f $work/etc/p2p-fw.nft|^Before=pm2-$geth_user.service|^RequiredBy=pm2-$geth_user.service" "$work/units/cointmu-p2p-fw.service"
+echo pm2-other.service > "$work/pm2-unit"
+expect "check fails when the PM2 unit is gone" 1 "no pm2-$geth_user.service" fw check
+echo "pm2-$geth_user.service" > "$work/pm2-unit"
 nft delete table inet cmu_p2p
 expect "check fails when the table is gone" 1 "is not loaded" fw check
 nft -f "$work/etc/p2p-fw.nft"

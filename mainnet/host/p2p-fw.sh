@@ -10,7 +10,8 @@
 #   p2p-fw.sh [--dry-run] apply    idempotent; replaces the table at once and restores it at boot,
 #                                  before the PM2 service of the geth user may start
 #   p2p-fw.sh check                exit 0 only when the loaded table is the one `apply` made from
-#                                  today's settings and the boot unit is enabled
+#                                  today's settings, the boot unit is enabled and the PM2 unit
+#                                  that it must start before exists (apply refuses without it too)
 #   p2p-fw.sh [--dry-run] remove   at the public relaunch only (runbook in mainnet/README.md)
 #   ... --rehearsal                srv-c's isolated copy: its own table, the rehearsal user, no peers
 set -euo pipefail
@@ -99,8 +100,15 @@ EOF
 
 loaded() { nft -s list table inet "$table" 2> /dev/null; }
 
+# has_pm2_unit : the boot unit is ordered before this one. With another name geth could start first.
+has_pm2_unit() {
+  [[ "$(systemctl show -p LoadState --value "pm2-$user.service")" == loaded ]] ||
+    { log "no pm2-$user.service on this server: a reboot could start geth before the firewall"; return 1; }
+}
+
 apply() {
   local rules
+  ((rehearsal)) || has_pm2_unit || die "nothing changed"
   rules="$(render)"
   # Loads nothing; as root it also shows that this kernel (srv-b is a container) has what the rules need.
   if ((!DRY_RUN || EUID == 0)); then nft -c -f - <<< "$rules" || die "nft refuses the rules: nothing changed"; fi
@@ -121,6 +129,7 @@ check() {
   [[ -s "$rules_file" && "$(cat "$rules_file")" == "$(render)" ]] ||
     { log "$rules_file does not match today's settings: apply again"; return 1; }
   [[ "$now" == "$(cat "$loaded_file")" ]] || { log "table inet $table was changed after apply"; return 1; }
+  ((rehearsal)) || has_pm2_unit || return 1
   ((rehearsal)) || systemctl is-enabled --quiet "$UNIT" || { log "$UNIT is not enabled: a reboot would reopen P2P"; return 1; }
 }
 
