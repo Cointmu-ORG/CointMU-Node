@@ -212,6 +212,11 @@ expect "agree refuses an outside miner after H3" 1 "block 9 was mined by $STRANG
 expect "and writes no N" 0 "" absent "$state/n.json"
 chain
 expect "agree fixes N" 0 "N = 10, 0x0" agree
+# srv-a closed at 7, srv-b at 8, srv-c last at 9: an outside block 9 still came in through srv-c.
+head_file srv-a 7 8 10; head_file srv-b 8 10 10; head_file srv-c 9 9 10; chain "$STRANGER"
+expect "agree allows an outside block from before the last server closed" 0 "blocks 10..10: all mined by the servers" agree
+expect "H3 is the last server's" 0 '"h3": 9' cat "$state/n.json"
+chain
 
 expect "record writes freeze.json" 0 "TTD = TD\(N\) = 5010" freeze record "$fixture"
 expect "with N" 0 '"block": 10' cat "$state/freeze.json"

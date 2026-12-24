@@ -7,7 +7,8 @@
       Exit 1 when a block of A..B was not mined by one of these addresses; names the last block
       before the first such block.
   freeze_checks.py agree HEAD.json HEAD.json HEAD.json
-      The head files of the three servers. Prints N as JSON, or exits 1 and says why.
+      The head files of the three servers. Prints N and H3 as JSON, or exits 1 and says why.
+      H3 is the highest of the three: P2P was closed only when the last server had closed it.
 """
 import argparse
 import ipaddress
@@ -65,7 +66,7 @@ def cmd_agree(args: argparse.Namespace) -> int:
     if problem:
         print(problem, file=sys.stderr)
         return 1
-    print(json.dumps({"block": heads[0]["head"], "hash": heads[0]["hash"], "h3": min(h["h3"] for h in heads)}))
+    print(json.dumps({"block": heads[0]["head"], "hash": heads[0]["hash"], "h3": max(h["h3"] for h in heads)}))
     return 0
 
 

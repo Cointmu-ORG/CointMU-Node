@@ -159,7 +159,7 @@ node only. No date is in the scripts.
 | 4 | all | `... --production close-p2p` | P2P only between the three servers, IPv4 and IPv6; `H3` |
 | 5 | all | `... --production stop-miner` | this server mines no more; `H4` |
 | 6 | all | `... --production head` | the head stood still for 2 minutes; `/var/lib/cointmu-mainnet/head-<server>.json` |
-| 7 | all | Copy the three head files to each server, then `... --production agree <the three files>` | the same `N` everywhere |
+| 7 | all | Copy the three head files to each server, then `... --production agree <the three files>` | the same `N` everywhere; `H3` is the highest of the three, because P2P is closed only when the last server has closed it |
 | 8 | all | `... --production record <a.json> <b.json> <c.json> [<0x address>...]` (addresses: the explorer's top holders) | `freeze.json`, `validators.txt`, `balances-N.json`. **Compare the sha256 of `freeze.json` between the servers** |
 | 9 | all | `... --production stop` | every geth stopped cleanly; a reboot starts none. Silence the node alerts |
 | 10 | `srv-a`, then all | On `srv-a`: `scripts/readonly-node.sh --production`. When it passes: `host/gateway.sh readonly` on `srv-a`, then on `srv-b` and `srv-c` | balances readable again on :8585 |
