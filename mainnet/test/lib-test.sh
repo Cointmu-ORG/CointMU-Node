@@ -65,7 +65,8 @@ host_env
 printf 'WITHDRAWAL_ADDRESS=%s\nDEPOSIT_FUNDERS="%s"\n' "$WITHDRAWAL" "$FUNDER" > "$work/config/deposits.env"
 echo test-machine > "$work/machine-id"
 
-# docker stub: running containers in docker/running, their args in docker/args.<name>.
+# docker stub: running containers in docker/running, their args in docker/args.<name>, what geth says
+# about its P2P server in docker/p2p.
 cat > "$work/bin/docker" << 'EOF'
 #!/usr/bin/env bash
 d="$STUB_DIR"
@@ -78,15 +79,14 @@ case "$1" in
   exec)
     # geth attach makes a directory under HOME, which the rehearsal uid cannot do in / (Rehearsal 1).
     [[ " $* " == *" -e HOME=/tmp "* ]] || { echo "mkdir /.ethereum: permission denied" >&2; exit 1; }
-    cat "$d/peers" 2> /dev/null || echo 0 ;;
+    if [[ " $* " == *nodeInfo* ]]; then cat "$d/p2p" 2> /dev/null || echo '"[\"\",0,0,0]"'
+    else cat "$d/peers" 2> /dev/null || echo 0; fi ;;
   run)
     # cast 1.10 prints --json errors to stdout as an envelope.
     if [[ " $* " == *" send "* && -s "$d/send-hash" ]]; then cat "$d/send-hash"
     elif [[ " $* " == *" send "* ]]; then
       echo '{"schema_version":1,"success":false,"data":null,"errors":[{"level":"error","code":"cast.error","message":"max fee too low"}],"warnings":[]}'
       exit 1
-    elif [[ " $* " == *" wallet new "* ]]; then echo '{"schema_version":1,"success":true,"data":[{"address":"0x1111111111111111111111111111111111111111","private_key":"0x01"}],"errors":[],"warnings":[]}'
-    elif [[ " $* " == *" mktx "* ]]; then echo 0xf86b80843b9aca0082520894000000000000000000000000000000000000dead8080
     fi ;;
 esac
 echo "$*" >> "$d/calls"

@@ -9,6 +9,7 @@ The scenario is read on every request, so a test can change it between runs:
    "receipts": {"<tx hash>": {receipt}},
    "txpool_pending": "0x0", "errors": {"<method>": "<message>"}, "results": {"<method>": <result>},
    "beacon": {"<GET path with query>": <JSON reply>}}   (beacon API, GET; 404 when absent)
+Every method name goes to the file "methods" next to the scenario, so a test can prove what was not called.
 Like a non-archive geth, it refuses state older than the last 128 blocks.
 """
 import http.server
@@ -70,6 +71,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         scenario = json.loads(SCENARIO.read_text())
+        with (SCENARIO.parent / "methods").open("a") as methods:
+            methods.write(request["method"] + "\n")
         reply = {"jsonrpc": "2.0", "id": request["id"]}
         if request["method"] in scenario.get("errors", {}):
             reply["error"] = {"code": -32000, "message": scenario["errors"][request["method"]]}
