@@ -42,7 +42,7 @@ json.dump(genesis, open(sys.argv[2], "w"))' "$here/../../genesis.json" "$work/th
 export PY="$here/../scripts/py"
 expect "real geth: a throwaway chain" 0 "accounts sampled" \
   unshare -n bash "$work/make-chain.sh" "$prod/node-data" "$work/throwaway-genesis.json" "$state"
-cp -r "$prod/node-data" "$prod/miner-data"
+cp -R "$prod/node-data" "$prod/miner-data"
 
 expect "real geth: backup" 0 "backup in" "$patched/scripts/backup.sh" create --out "$work/real-backup"
 restore() { unshare -n "$patched/scripts/backup.sh" restore-test "$work/real-backup" --sample "$1"; }
@@ -57,7 +57,7 @@ expect "real geth: the restore test finds a wrong balance" 1 "balances differ" r
 
 # The read-only node's own flags, taken from its --dry-run, and check-readonly.sh against it.
 "$patched/scripts/readonly-node.sh" --production --dry-run 2>&1 | sed -n 's/.*DRY-RUN: docker run .* \(--config \/data\)/\1/p' > "$work/ro-args"
-mkdir -p "$work/readonly" && cp -r "$prod/node-data/geth" "$work/readonly/" && rm -f "$work/readonly/geth/nodekey"
+mkdir -p "$work/readonly" && cp -R "$prod/node-data/geth" "$work/readonly/" && rm -f "$work/readonly/geth/nodekey"
 (source "$patched/scripts/lib-freeze.sh" && no_p2p_config) > "$work/readonly/no-p2p.toml"
 cat > "$work/serve-readonly.sh" << 'EOF'
 #!/usr/bin/env bash

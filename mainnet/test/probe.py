@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Network probe for test-p2p-fw.sh, standard library only.
 
-  probe.py serve PORT...                      echo server, TCP and UDP, IPv4 and IPv6 (like geth's *:PORT)
+  probe.py serve ADDRESS PORT...              echo server, TCP and UDP; "::" is every IPv4 and IPv6 address
+                                              (like geth's *:PORT)
   probe.py tcp|udp HOST PORT [SOURCE]         exit 0 when an echo comes back, 1 when not
   probe.py hold HOST PORT SOURCE GO_FILE      connects, prints "connected", waits for GO_FILE, then
                                               exits 0 when the same connection still echoes, 1 when not
@@ -16,14 +17,15 @@ TIMEOUT_SECONDS = 1.5
 MESSAGE = b"ping"
 
 
-def serve(ports: list) -> None:
+def serve(address: str, ports: list) -> None:
     selector = selectors.DefaultSelector()
     for port in ports:
         for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
-            sock = socket.socket(socket.AF_INET6, kind)
-            sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+            sock = socket.socket(socket.AF_INET6 if ":" in address else socket.AF_INET, kind)
+            if address == "::":
+                sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            sock.bind(("::", port))
+            sock.bind((address, port))
             if kind == socket.SOCK_STREAM:
                 sock.listen()
             selector.register(sock, selectors.EVENT_READ, "listen" if kind == socket.SOCK_STREAM else "udp")
@@ -65,7 +67,7 @@ def echoes(sock: socket.socket) -> bool:
 
 def main(args: list) -> int:
     if args[0] == "serve":
-        serve([int(p) for p in args[1:]])
+        serve(args[1], [int(p) for p in args[2:]])
     if args[0] == "hold":
         sock = open_socket(socket.SOCK_STREAM, args[1], int(args[2]), args[3])
         print("connected" if echoes(sock) else "no echo", flush=True)

@@ -27,8 +27,11 @@ there ip link set lo up
 for address in "$MESH/24" "$STRANGER/24"; do there ip addr add "$address" dev peer0; done
 there ip addr add "$STRANGER6/64" dev peer0 nodad
 there ip link set peer0 up
-python3 -I "$here/probe.py" serve "$P2P" "$WEB" & pids+=($!)
-there python3 -I "$here/probe.py" serve "$REMOTE_PORT" & pids+=($!)
+python3 -I "$here/probe.py" serve :: "$P2P" "$WEB" & pids+=($!)
+# One server per address: a UDP answer from a shared one would come from the first address.
+for address in "$MESH" "$STRANGER" "$STRANGER6"; do
+  there python3 -I "$here/probe.py" serve "$address" "$REMOTE_PORT" & pids+=($!)
+done
 
 # The geth user: `nobody` as real root, else the namespace's only uid.
 geth_user=root
@@ -38,7 +41,7 @@ cp "$here/probe.py" "$work/probe.py"; chmod 755 "$work"
 probe() { python3 -I "$work/probe.py" "$@"; }
 in_from() { there python3 -I "$work/probe.py" "$1" "$3" "$4" "$2"; }           # <proto> <source> <host> <port>
 out_geth() { as_geth python3 -I "$work/probe.py" "$@"; }
-for _ in $(seq 50); do probe tcp 127.0.0.1 "$P2P" && probe tcp "$MESH" "$REMOTE_PORT" && break; sleep 0.1; done
+for _ in $(seq 50); do probe tcp 127.0.0.1 "$P2P" && probe tcp "$MESH" "$REMOTE_PORT" && probe tcp "$STRANGER" "$REMOTE_PORT" && probe tcp "$STRANGER6" "$REMOTE_PORT" && break; sleep 0.1; done
 
 cp -R "$mainnet" "$work/mainnet"
 sed -i -e "s#^readonly CONF_DIR=.*#readonly CONF_DIR=$work/etc#" -e "s#^readonly UNIT_DIR=.*#readonly UNIT_DIR=$work/units#" "$work/mainnet/host/p2p-fw.sh"

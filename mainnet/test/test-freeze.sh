@@ -279,7 +279,7 @@ expect "no key file's content is in any archive" 1 "" bash -c "$(declare -f cont
 expect "backup verify needs no host.env" 0 "backup OK" env CMU_CONFIG_DIR=/nonexistent "$patched/scripts/backup.sh" verify "$work/backup"
 echo x > "$work/backup/extra"
 expect "backup verify finds an extra file" 1 "files and SHA256SUMS differ" backup verify "$work/backup"
-rm "$work/backup/extra"; cp -r "$work/backup" "$work/backup-bad"; echo x >> "$work/backup-bad/kit.tar.zst"
+rm "$work/backup/extra"; cp -R "$work/backup" "$work/backup-bad"; echo x >> "$work/backup-bad/kit.tar.zst"
 expect "backup verify finds a damaged file" 1 "kit.tar.zst: FAILED" backup verify "$work/backup-bad"
 
 # ---- with a real geth 1.10.26 ------------------------------------------------------------------------
