@@ -1,0 +1,12 @@
+{
+  "name": "cointmu-offline-sign",
+  "description": "Offline batch signer for chain 1912 maintainer transactions",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "ethers": "6.17.0"
+  }
+}

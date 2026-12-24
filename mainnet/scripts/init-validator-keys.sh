@@ -9,7 +9,7 @@
 #       to the throwaway key, rehearsal fork versions.
 #   init-validator-keys.sh [--dry-run] --count 21
 #       Production, on each validating server: one set, named after SERVER_LABEL. Refuses while
-#       GENESIS_FORK_VERSION is empty (R19) or deposits.env is missing or invalid (R24); on srv-c
+#       GENESIS_FORK_VERSION is missing (R19) or deposits.env is missing or invalid (R24); on srv-c
 #       also until `rehearsal-wipe.sh --verify` passes (R23). Back up the mnemonic offline after.
 # Idempotent: a complete set is kept; a partial one stops the script (fix by hand).
 set -euo pipefail

@@ -20,3 +20,7 @@ devnet/config/geth-nimbus.toml
 mainnet/config/host.env
 mainnet/config/deposits.env
 __pycache__/
+# Offline signer (mainnet/offline-sign): installed packages, batches and signed transactions.
+node_modules/
+*.batch.json
+*.signed.json

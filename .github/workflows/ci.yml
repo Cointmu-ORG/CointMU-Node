@@ -99,6 +99,23 @@ jobs:
       - name: Rehearsal deposits, freeze and re-rendered config with stub docker (localhost only)
         run: mainnet/test/test-rehearsal-steps.sh
 
+  signer-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the signer's locked packages (runner's own Node)
+        working-directory: mainnet/offline-sign
+        run: node --version && npm ci --ignore-scripts
+
+      - name: Offline batch signer with a random key (nothing is sent)
+        run: node --test mainnet/test/test-signer.mjs
+
   gitleaks:
     runs-on: ubuntu-24.04
     timeout-minutes: 10

@@ -10,24 +10,35 @@
 #       srv-c only: state/deposits-a/b/c.json, rehearsal fork version, throwaway withdrawal.
 #   check-deposit-data.sh [--dry-run] <deposits-srv-a.json> <deposits-srv-b.json> <deposits-srv-c.json>
 #       Production: GENESIS_FORK_VERSION and config/deposits.env (R19, R24).
+#   ... --batch <new file> --contract-env <file> --nonce <n> --rpc <1912 url>  (production only)
+#       After every check passed, also writes the unsigned deposits for the offline signer
+#       (offline-sign/), all from the one DEPOSIT_FUNDERS account, whose next nonce on the chain
+#       must be <n>. The contract must verify first; pubkeys already deposited are left out.
 # The BLS check runs py_ecc (hash-pinned, config/requirements-bls.txt) in BLS_PYTHON_IMAGE; it
 # needs network access to PyPI for the pip install. --dry-run checks and prints, records nothing.
 set -euo pipefail
 source "$(dirname "$0")/lib.sh"
+source "$(dirname "$0")/lib-batch.sh"
 
 readonly SERVERS=3
+readonly USAGE="usage: $0 [--dry-run] --rehearsal | <deposits file>... [--batch <file> --contract-env <file> --nonce <n> --rpc <url>]"
 
-rehearsal=0 files=()
-for arg in "$@"; do
-  case "$arg" in
-    --dry-run) DRY_RUN=1 ;;
-    --rehearsal) rehearsal=1 ;;
-    -*) die "usage: $0 [--dry-run] --rehearsal | <deposits file>..." ;;
-    *) files+=("$arg") ;;
+rehearsal=0 files=() batch="" contract_env="" nonce="" rpc_url=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --dry-run) DRY_RUN=1; shift ;;
+    --rehearsal) rehearsal=1; shift ;;
+    --batch) batch="${2:?}"; shift 2 ;;
+    --contract-env) contract_env="${2:?}"; shift 2 ;;
+    --nonce) nonce="${2:?}"; shift 2 ;;
+    --rpc) rpc_url="${2:?}"; shift 2 ;;
+    -*) die "$USAGE" ;;
+    *) files+=("$1"); shift ;;
   esac
 done
 
 if ((rehearsal)); then
+  [[ -z "$batch" ]] || die "--batch is for production: rehearsal-deposits.sh sends the rehearsal deposits"
   require_root
   require_rehearsal_host
   start_run_log "$REHEARSAL_LOG_DIR"
@@ -65,6 +76,21 @@ check_in_container() {
     --fork-version "$fork_version" --withdrawal-address "$WITHDRAWAL_ADDRESS" --per-file "$per_file" "${names[@]}"
 }
 
+# write_batch : the unsigned deposits. A deposit to a wrong contract is lost, so the contract is
+# verified again right here.
+write_batch() {
+  require_chain_1912 "$rpc_url"
+  "$MAINNET_DIR/scripts/deploy-deposit.sh" --verify "$DEPOSIT_CONTRACT_ADDRESS" --block "$DEPOSIT_CONTRACT_BLOCK" --rpc "$rpc_url"
+  require_next_nonce "$rpc_url" "$DEPOSIT_FUNDERS" "$nonce"
+  if ((DRY_RUN)); then log "DRY-RUN: write the unsigned deposits from nonce $nonce to $batch"; return; fi
+  require_new_file "$batch"
+  fetch_deposit_logs "$rpc_url" "$DEPOSIT_CONTRACT_ADDRESS" "$DEPOSIT_CONTRACT_BLOCK" \
+    "$(hex_to_dec "$(rpc "$rpc_url" eth_blockNumber)")" "$work/logs.json"
+  python3 -I "$PY_DIR/deposits.py" logged-pubkeys "$work/logs.json" > "$work/done.txt"
+  python3 -I "$PY_DIR/tx_batch.py" deposits --from "$DEPOSIT_FUNDERS" --nonce "$nonce" --gas "$DEPOSIT_GAS_LIMIT" \
+    --gas-price "$BATCH_GAS_PRICE_WEI" --out "$batch" --contract "$DEPOSIT_CONTRACT_ADDRESS" --done "$work/done.txt" "${files[@]}"
+}
+
 record_checked() {
   if ((DRY_RUN)); then log "DRY-RUN: record $state_dir/deposits-checked.sha256"; return; fi
   install -d -m 755 "$state_dir"
@@ -72,7 +98,20 @@ record_checked() {
   log "checked files recorded in $state_dir/deposits-checked.sha256"
 }
 
+if [[ -n "$batch" ]]; then
+  require_set contract_env nonce rpc_url DEPOSIT_FUNDERS
+  # One sender, so one batch with consecutive nonces. Two addresses fail this check.
+  require_address DEPOSIT_FUNDERS
+  # shellcheck source=/dev/null
+  source "$contract_env" || die "$contract_env missing"
+  require_set DEPOSIT_CONTRACT_BLOCK
+  require_address DEPOSIT_CONTRACT_ADDRESS
+  work="$(mktemp -d)"
+  trap 'rm -rf "$work"' EXIT
+fi
+
 step check-deposit-data check_in_container
 step record-checked record_checked
 log "deposit() calldata, to the deposit contract, value 32 CMU and gas limit $DEPOSIT_GAS_LIMIT each (do not use a wallet's estimate):"
 python3 -I "$PY_DIR/deposits.py" calldata "${files[@]}"
+[[ -z "$batch" ]] || step write-deposit-batch write_batch

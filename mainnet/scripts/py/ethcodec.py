@@ -2,7 +2,8 @@
 
 keccak256 (the pre-NIST Keccak that Ethereum uses, not hashlib.sha3_256), EIP-55 checksums,
 RLP encoding and the 32-byte ABI words the scripts read. Imported by the other py/ tools; it can
-also be run: `ethcodec.py keccak <hex>`, `ethcodec.py is-checksum <address>`.
+also be run: `ethcodec.py keccak <hex>`, `ethcodec.py is-checksum <address>`,
+`ethcodec.py checksum <address>`.
 """
 import sys
 
@@ -124,7 +125,10 @@ def main(argv: list) -> int:
         return 0
     if len(argv) == 3 and argv[1] == "is-checksum":
         return 0 if is_checksummed_nonzero(argv[2]) else 1
-    print("usage: ethcodec.py keccak <hex> | is-checksum <address>", file=sys.stderr)
+    if len(argv) == 3 and argv[1] == "checksum":
+        print(to_checksum(argv[2]))
+        return 0
+    print("usage: ethcodec.py keccak <hex> | is-checksum <address> | checksum <address>", file=sys.stderr)
     return 64
 
 

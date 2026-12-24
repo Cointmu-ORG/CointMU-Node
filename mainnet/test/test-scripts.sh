@@ -75,21 +75,121 @@ expect "the key-creation testnet dir has both block files (Lighthouse v8.3.3)" 0
 runtime="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["alloc"]["0x00000000219ab540356cBB839Cbe05303d7705Fa"]["code"])' "$mainnet/../devnet/chain-config/genesis.json")"
 count_hex() { python3 -I -c 'import sys; n = int(sys.argv[1]); print("0x" + (32).to_bytes(32, "big").hex() + (8).to_bytes(32, "big").hex() + n.to_bytes(8, "little").hex().ljust(64, "0"))' "$1"; }
 empty_root=0xd70a234731285c6804c2a4f56711ddb8c82c99740f207854891028af34e27e5e
+# contract_scenario <runtime code> <count> [creation input] [receipt status] : the contract (at
+# created_address, lowercase, if set) was created
+# in block 7 and the head is block 1000, so a non-archive node no longer has the state of block 7.
+creation="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["bytecode"])' "$mainnet/contracts/deposit-contract.json")"
 contract_scenario() {
-  scenario "{\"accounts\": {\"${DEPOSIT_CONTRACT,,}\": {\"code\": \"$1\"}}, \"calls\": {\"0x621fd130\": \"$(count_hex "$2")\", \"0xc5f2892f\": \"$empty_root\"}}"
+  python3 -I - "${created_address:-$DEPOSIT_CONTRACT}" "$1" "$(count_hex "$2")" "$empty_root" "${3:-$creation}" "${4:-0x1}" > "$work/scenario.json" << 'PY'
+import json, sys
+address, code, count, root, creation, status = sys.argv[1:]
+tx = "0x" + "c1" * 32
+print(json.dumps({
+    "block_number": hex(1000),
+    "blocks": {"0x7": {"number": "0x7", "transactions": [
+        {"hash": "0x" + "c0" * 32, "to": "0x" + "11" * 20, "input": "0x"}, {"hash": tx, "to": None, "input": creation}]}},
+    "receipts": {tx: {"status": status, "contractAddress": address}},
+    "accounts": {address: {"code": code}},
+    "calls": {"0x621fd130": count, "0xc5f2892f": root}}))
+PY
 }
+verify_contract() { "$mainnet/scripts/deploy-deposit.sh" --verify "$DEPOSIT_CONTRACT" --block 7 --rpc "$url" "$@"; }
 contract_scenario "$runtime" 0
-expect "deploy-deposit --verify accepts the canonical contract" 0 "verified: canonical code" \
-  "$mainnet/scripts/deploy-deposit.sh" --verify "$DEPOSIT_CONTRACT" --block 7 --rpc "$url"
+expect "deploy-deposit --verify works 993 blocks later on a non-archive node" 0 "verified: canonical code, 0 deposits" \
+  verify_contract --out "$work/verified.env"
+expect "and records the contract" 0 "DEPOSIT_CONTRACT_BLOCK=7" cat "$work/verified.env"
 contract_scenario 0x6080 0
-expect "deploy-deposit --verify refuses other code" 1 "not the canonical deposit contract" \
-  "$mainnet/scripts/deploy-deposit.sh" --verify "$DEPOSIT_CONTRACT" --block 7 --rpc "$url"
+expect "deploy-deposit --verify refuses other code" 1 "not the canonical deposit contract" verify_contract
+contract_scenario "$runtime" 0 0x6080
+expect "deploy-deposit --verify refuses another creation code" 1 "no transaction in block 7" verify_contract
+contract_scenario "$runtime" 0 "$creation" 0x0
+expect "deploy-deposit --verify refuses a failed creation" 1 "no transaction in block 7" verify_contract
+expect "deploy-deposit --verify refuses a block without the creation" 1 "no block 9 " \
+  "$mainnet/scripts/deploy-deposit.sh" --verify "$DEPOSIT_CONTRACT" --block 9 --rpc "$url"
 contract_scenario "$runtime" 1
-expect "deploy-deposit --verify refuses a used contract" 1 "expected 0" \
-  "$mainnet/scripts/deploy-deposit.sh" --verify "$DEPOSIT_CONTRACT" --block 7 --rpc "$url"
+expect "deploy-deposit --verify refuses a count that the logs do not show" 1 "count is 1, but the logs show 0" verify_contract
+# used_contract : two deposits since the creation, in the logs and in the contract's count and root.
+used_contract() {
+  contract_scenario "$runtime" 2
+  python3 -I - "$here" "$work/scenario.json" << 'PY'
+import json, sys
+sys.path.insert(0, sys.argv[1])
+from test_py import deposits, ethcodec, event_log, vector_entries
+scenario, entries = json.load(open(sys.argv[2])), vector_entries()
+scenario["logs"] = [event_log(e, i, f"0x{i:064x}") for i, e in enumerate(entries)]
+scenario["calls"]["0xc5f2892f"] = "0x" + deposits.deposit_tree_root([ethcodec.unhex(e["deposit_data_root"]) for e in entries]).hex()
+json.dump(scenario, open(sys.argv[2], "w"))
+PY
+}
+used_contract
+expect "deploy-deposit --verify passes a contract with logged deposits" 0 "verified: canonical code, 2 deposits" verify_contract
+rm "$work/verified.env"
+expect "but does not record a used contract" 1 "already has 2 deposit" verify_contract --out "$work/verified.env"
+expect "and writes no file for it" 1 "" test -e "$work/verified.env"
 scenario '{"chain_id": "0x4ab9"}'
 expect "deploy-deposit --verify refuses another chain" 1 "is not chain 1912" \
   "$mainnet/scripts/deploy-deposit.sh" --verify "$DEPOSIT_CONTRACT" --block 7 --rpc "$url"
+
+# ---- unsigned batches for the offline signer ------------------------------------------------------
+print_creation() { "$mainnet/scripts/deploy-deposit.sh" --print --nonce "$1" --rpc "$url" --batch "$work/creation.batch.json"; }
+deployer=0x000000000000000000000000000000000000dead
+scenario "{\"accounts\": {\"$deployer\": {\"nonce\": \"0x1\"}}}"
+expect "deploy-deposit --print refuses a nonce that is not the chain's" 1 "next nonce of .* is 1 on the chain, not 0" print_creation 0
+expect "deploy-deposit --print writes the creation batch" 0 "nonce 1: deposit contract creation" print_creation 1
+expect "the batch has the fixed gas limit and gas price" 0 "2500000 3000000000 None" python3 -I -c \
+  'import json, sys; t = json.load(open(sys.argv[1]))["transactions"][0]; print(t["gas"], t["gasPrice"], t["to"])' "$work/creation.batch.json"
+expect "deploy-deposit --print does not overwrite a batch" 1 "exists already" print_creation 1
+scenario "{\"accounts\": {\"$deployer\": {\"nonce\": \"0x1\", \"pending_nonce\": \"0x2\"}}}"
+expect "deploy-deposit --print refuses while a transaction is pending" 1 "has pending transactions" print_creation 1
+
+fixture="$here/fixtures/lighthouse-hoodi-0x01-deposits.json"
+printf 'DEPOSIT_CONTRACT_ADDRESS=%s\nDEPOSIT_CONTRACT_BLOCK=7\n' "$DEPOSIT_CONTRACT" > "$work/batch-contract.env"
+deposit_batch() {
+  "$mainnet/scripts/check-deposit-data.sh" --dry-run "$fixture" "$fixture" "$fixture" --batch "$work/deposits.batch.json" \
+    --contract-env "$work/batch-contract.env" --nonce 0 --rpc "$url"
+}
+contract_scenario "$runtime" 0
+expect "check-deposit-data --batch --dry-run checks, writes nothing" 0 "DRY-RUN: write the unsigned deposits from nonce 0" deposit_batch
+contract_scenario 0x6080 0
+expect "check-deposit-data --batch refuses a wrong contract" 1 "not the canonical deposit contract" deposit_batch
+sed -i "s/^DEPOSIT_FUNDERS=.*/DEPOSIT_FUNDERS=\"$FUNDER $WITHDRAWAL\"/" "$work/config/deposits.env"
+expect "check-deposit-data --batch refuses two senders" 1 "DEPOSIT_FUNDERS=.*is not an EIP-55" deposit_batch
+sed -i "s/^DEPOSIT_FUNDERS=.*/DEPOSIT_FUNDERS=\"$FUNDER\"/" "$work/config/deposits.env"
+# A copy that records its state in the work dir instead of /var/lib, for a run without --dry-run.
+cp -R "$mainnet/scripts" "$mainnet/contracts" "$work/" && mkdir -p "$work/state"
+sed -i "s#^readonly MAINNET_STATE_DIR=.*#readonly MAINNET_STATE_DIR=$work/state#" "$work/scripts/lib.sh"
+real_batch() {
+  "$work/scripts/check-deposit-data.sh" "$fixture" "$fixture" "$fixture" --batch "$work/real.batch.json" \
+    --contract-env "$work/batch-contract.env" --nonce 0 --rpc "$url"
+}
+contract_scenario "$runtime" 0
+expect "check-deposit-data --batch writes the deposits of all three files" 0 "^6 unsigned transaction" real_batch
+# A receipt gives the address in lowercase; 0x4242.. has no letters and cannot show the difference.
+readonly LETTERS=0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed
+created_address="${LETTERS,,}"
+contract_scenario "$runtime" 0
+expect "--verify --out accepts a lowercase address" 0 "verified: canonical code" \
+  "$mainnet/scripts/deploy-deposit.sh" --verify "$created_address" --block 7 --rpc "$url" --out "$work/batch-contract.env"
+expect "and records it checksummed" 0 "^DEPOSIT_CONTRACT_ADDRESS=$LETTERS$" cat "$work/batch-contract.env"
+rm "$work/real.batch.json"
+expect "check-deposit-data --batch takes that env file" 0 "to $LETTERS" real_batch
+# The same for --rehearsal, whose address comes from cast's receipt (the copy skips the root check).
+sed -i 's/^require_root() {$/&\n  return 0/' "$work/scripts/lib.sh"
+mkdir -p "$work/rehearsal/state"
+echo "{\"status\": \"0x1\", \"contractAddress\": \"$created_address\", \"blockNumber\": \"0x7\"}" > "$work/docker/send-hash"
+expect "deploy-deposit --rehearsal deploys" 0 "verified: canonical code" "$work/scripts/deploy-deposit.sh" --rehearsal
+expect "and records the address checksummed" 0 "^DEPOSIT_CONTRACT_ADDRESS=$LETTERS$" cat "$work/rehearsal/state/deposit-contract.env"
+rm -r "$work/rehearsal/state" "$work/docker/send-hash"
+created_address=""
+# batch_tool : tx_batch.py for deposits, as check-deposit-data.sh calls it.
+batch_tool() {
+  python3 -I "$mainnet/scripts/py/tx_batch.py" deposits --from "$FUNDER" --nonce 5 --gas 200000 --gas-price 3000000000 \
+    --contract "$DEPOSIT_CONTRACT" --out "$work/deposits.batch.json" --done "$work/done.txt" "$fixture"
+}
+: > "$work/done.txt"
+expect "the deposit batch has one transaction per deposit" 0 "^2 unsigned transaction" batch_tool
+python3 -I -c 'import json, sys; print("0x" + json.load(open(sys.argv[1]))[0]["pubkey"])' "$fixture" > "$work/done.txt"
+expect "a pubkey that is already deposited is left out" 0 "^1 unsigned transaction" batch_tool
 
 # ---- verify-deposits.sh (production mode, --dry-run writes nothing) -----------------------------
 printf 'DEPOSIT_CONTRACT_ADDRESS=%s\nDEPOSIT_CONTRACT_BLOCK=5\n' "$DEPOSIT_CONTRACT" > "$work/contract.env"
