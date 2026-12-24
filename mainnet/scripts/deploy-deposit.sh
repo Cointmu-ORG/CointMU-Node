@@ -101,6 +101,14 @@ require_unused() {
   [[ "$count" == 0 ]] || die "deposit contract $2 already has $count deposit(s), expected 0: not recorded"
 }
 
+# record_contract <address> <block> <file> : checksummed, because a receipt gives lowercase, the later
+# scripts require EIP-55, and the rendered chain config, whose sha256 is pinned, copies the address.
+record_contract() {
+  local checksummed
+  checksummed="$(python3 -I "$PY_DIR/ethcodec.py" checksum "$1")" || die "'$1' is not an address"
+  printf 'DEPOSIT_CONTRACT_ADDRESS=%s\nDEPOSIT_CONTRACT_BLOCK=%s\n' "$checksummed" "$2" > "$3"
+}
+
 deploy_rehearsal() {
   local url receipt
   url="$(r_url "$R_EL110_HTTP_PORT")"
@@ -120,7 +128,7 @@ deploy_rehearsal() {
   block="$(hex_to_dec "$(json_get blockNumber <<< "$receipt")")"
   verify_contract "$url" "$address" "$block"
   require_unused "$url" "$address"
-  printf 'DEPOSIT_CONTRACT_ADDRESS=%s\nDEPOSIT_CONTRACT_BLOCK=%s\n' "$address" "$block" > "$STATE_FILE"
+  record_contract "$address" "$block" "$STATE_FILE"
 }
 
 print_batch() {
@@ -151,6 +159,6 @@ case "$mode" in
     step verify-deposit-contract verify_contract "$rpc_url" "$address" "$block"
     [[ -z "$out" ]] || step check-unused require_unused "$rpc_url" "$address"
     if [[ -n "$out" ]] && ((DRY_RUN)); then log "DRY-RUN: record the contract in $out"
-    elif [[ -n "$out" ]]; then printf 'DEPOSIT_CONTRACT_ADDRESS=%s\nDEPOSIT_CONTRACT_BLOCK=%s\n' "$address" "$block" > "$out"; fi
+    elif [[ -n "$out" ]]; then record_contract "$address" "$block" "$out"; fi
     ;;
 esac

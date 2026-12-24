@@ -75,11 +75,12 @@ expect "the key-creation testnet dir has both block files (Lighthouse v8.3.3)" 0
 runtime="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["alloc"]["0x00000000219ab540356cBB839Cbe05303d7705Fa"]["code"])' "$mainnet/../devnet/chain-config/genesis.json")"
 count_hex() { python3 -I -c 'import sys; n = int(sys.argv[1]); print("0x" + (32).to_bytes(32, "big").hex() + (8).to_bytes(32, "big").hex() + n.to_bytes(8, "little").hex().ljust(64, "0"))' "$1"; }
 empty_root=0xd70a234731285c6804c2a4f56711ddb8c82c99740f207854891028af34e27e5e
-# contract_scenario <runtime code> <count> [creation input] [receipt status] : the contract was created
+# contract_scenario <runtime code> <count> [creation input] [receipt status] : the contract (at
+# created_address, lowercase, if set) was created
 # in block 7 and the head is block 1000, so a non-archive node no longer has the state of block 7.
 creation="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["bytecode"])' "$mainnet/contracts/deposit-contract.json")"
 contract_scenario() {
-  python3 -I - "${DEPOSIT_CONTRACT,,}" "$1" "$(count_hex "$2")" "$empty_root" "${3:-$creation}" "${4:-0x1}" > "$work/scenario.json" << 'PY'
+  python3 -I - "${created_address:-$DEPOSIT_CONTRACT}" "$1" "$(count_hex "$2")" "$empty_root" "${3:-$creation}" "${4:-0x1}" > "$work/scenario.json" << 'PY'
 import json, sys
 address, code, count, root, creation, status = sys.argv[1:]
 tx = "0x" + "c1" * 32
@@ -163,6 +164,23 @@ real_batch() {
 }
 contract_scenario "$runtime" 0
 expect "check-deposit-data --batch writes the deposits of all three files" 0 "^6 unsigned transaction" real_batch
+# A receipt gives the address in lowercase; 0x4242.. has no letters and cannot show the difference.
+readonly LETTERS=0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed
+created_address="${LETTERS,,}"
+contract_scenario "$runtime" 0
+expect "--verify --out accepts a lowercase address" 0 "verified: canonical code" \
+  "$mainnet/scripts/deploy-deposit.sh" --verify "$created_address" --block 7 --rpc "$url" --out "$work/batch-contract.env"
+expect "and records it checksummed" 0 "^DEPOSIT_CONTRACT_ADDRESS=$LETTERS$" cat "$work/batch-contract.env"
+rm "$work/real.batch.json"
+expect "check-deposit-data --batch takes that env file" 0 "to $LETTERS" real_batch
+# The same for --rehearsal, whose address comes from cast's receipt (the copy skips the root check).
+sed -i 's/^require_root() {$/&\n  return 0/' "$work/scripts/lib.sh"
+mkdir -p "$work/rehearsal/state"
+echo "{\"status\": \"0x1\", \"contractAddress\": \"$created_address\", \"blockNumber\": \"0x7\"}" > "$work/docker/send-hash"
+expect "deploy-deposit --rehearsal deploys" 0 "verified: canonical code" "$work/scripts/deploy-deposit.sh" --rehearsal
+expect "and records the address checksummed" 0 "^DEPOSIT_CONTRACT_ADDRESS=$LETTERS$" cat "$work/rehearsal/state/deposit-contract.env"
+rm -r "$work/rehearsal/state" "$work/docker/send-hash"
+created_address=""
 # batch_tool : tx_batch.py for deposits, as check-deposit-data.sh calls it.
 batch_tool() {
   python3 -I "$mainnet/scripts/py/tx_batch.py" deposits --from "$FUNDER" --nonce 5 --gas 200000 --gas-price 3000000000 \
