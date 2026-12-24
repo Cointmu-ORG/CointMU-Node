@@ -249,7 +249,9 @@ writes a timestamped log line `step=<name> start/end duration_s=` so Rehearsal 2
 
 ### 4.2 Freeze and backup (item 2), Jan 5
 
-Order matters. Plain prose because a wrong order loses blocks:
+Order matters. Plain prose because a wrong order loses blocks. The commands are in the production
+freeze runbook of `mainnet/README.md`; the maintainers' offline backup of the key files is its first
+step, and the freeze does not go on without it:
 
 1. Run the keyless-sender guard once more by hand (`--no-post`) and require OK. Then remove its
    cron from the telemetry VM, because from relaunch on the deployer funds those accounts on
@@ -282,12 +284,13 @@ Order matters. Plain prose because a wrong order loses blocks:
    node (section 4.2.1) and point at it the nginx :8585 front on all three servers (Q-S2) and the
    bot's `RPC_URL` (Q-S7). Reads are back; they were down from step 2 (expected under an hour; R2
    measures it).
-10. Back up every datadir (both processes on every server): `tar` + `zstd`, plus the
-    nodekeys, start scripts, ecosystem files and binaries, with a sha256 manifest.
+10. Back up every datadir (both processes on every server): `tar` + `zstd`, plus the start
+    scripts, ecosystem files and binaries, with a sha256 manifest. Key files (node keys, keystores)
+    are never in these archives: the maintainers back them up offline before step 1.
 11. Copy each archive to the telemetry VM (Q-S5), and `srv-b`'s also to a second host, because the
     telemetry VM shares `srv-b`'s Proxmox host. Verify the sha256 on every copy.
-12. Restore test: unpack one archive per server into a scratch dir, start geth 1.10.26 on it with
-    `--nodiscover --maxpeers 0 --http=false`, and check head = `N`, `hash(N)` and the sample
+12. Restore test: unpack each server's archives into a scratch dir, start the archived geth 1.10.26
+    on both datadirs without P2P in an empty network namespace, and check head = `N`, `hash(N)` and the sample
     balances. Delete the scratch copy.
 
 Cost if a step is skipped: blocks or user transactions after `N` are lost (2–4), or rollback is
@@ -299,7 +302,7 @@ The nginx method filter is dropped: it would need the njs module, which is not a
 is the read-only node itself:
 
 - geth 1.10.26 started from a copy of a datadir at `N`, with `--nodiscover --maxpeers 0`, no
-  static peers, P2P ports firewalled, no mining, no unlocked accounts, `--http.api eth,net,web3`.
+  static peers, no P2P listener at all (`ListenAddr = ""`, `NoDial`), no mining, no unlocked accounts, `--http.api eth,net,web3`.
   It never peers with anything, so a transaction in its pool is never mined anywhere. Its datadir
   is deleted at relaunch.
 - In the same node, without a new package, `--rpc.txfeecap 1e-18`. In the geth v1.10.26 source
@@ -314,11 +317,12 @@ is the read-only node itself:
 
 `check-readonly.sh` runs at R1, R2 and freeze step 9:
 
+- First: `admin.peers` is empty, and the node has no P2P listener and no discovery. If not, the check
+  stops there and sends nothing.
 - Each listed read answers at `N`.
-- `eth_sendRawTransaction` with a transaction signed by an **unfunded** throwaway key is refused.
-  So even a bug could not move funds.
+- `eth_sendRawTransaction` is refused for a transaction that **nobody** can own: its signature is
+  random, so no private key exists. So even a bug could not move funds.
 - `eth_sendTransaction` is refused.
-- `admin_peers` is empty.
 
 The explorer, the bot and the telemetry read from the same node during the window.
 
@@ -936,8 +940,9 @@ Still open:
 - **O4** ~~`preflight.sh` NTP on an LXC and UPS from the guest~~: fixed before R1 (D18, section
   4.1). Open on the maintainers' side: NUT, `upsd` on the LAN and `nut-client` in the guests
   (section 2.2).
-- **O5** `freeze.sh`: the peer check and the etherbase check of freeze steps 3–5 (D17), and their
-  read-only dry run on the production servers, before R2.
+- **O5** ~~`freeze.sh`: the peer check and the etherbase check of freeze steps 3–5 (D17)~~: written
+  (`freeze.sh --production`, `host/p2p-fw.sh`). Open: their read-only dry run on the production
+  servers, before R2.
 
 ## 8. Script layout (written Dec 19–21)
 
@@ -949,7 +954,9 @@ mainnet/
   config/fork-schedule.env       slot duration, E, genesis delay, fork versions
   chain-config/                  rendered public output, pinned by sha256
   scripts/preflight.sh           4.1
-  scripts/freeze.sh              4.2 steps 1-8
+  scripts/freeze.sh              4.2 steps 1-8 (freeze-production.sh)
+  host/p2p-fw.sh                 4.2 step 3
+  host/gateway.sh                4.2 steps 2 and 9
   scripts/readonly-node.sh       4.2 step 9, 4.2.1
   scripts/check-readonly.sh      4.2.1
   scripts/backup.sh              4.2 steps 10-12

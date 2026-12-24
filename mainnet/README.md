@@ -2,8 +2,8 @@
 
 The plan is [`docs/superpowers/plans/2026-12-16-mainnet-pos-migration.md`](../docs/superpowers/plans/2026-12-16-mainnet-pos-migration.md)
 (revision 4: 63 validators, 21 on each of `srv-a`, `srv-b`, `srv-c`). This directory holds the
-scripts for **Rehearsal 1** (Dec 23 UTC, on `srv-c`). The production modes (Jan 5–24) come with the
-Rehearsal 2 scripts; where a script already has one, it says so in its header.
+scripts for the rehearsals on `srv-c` and for the production freeze. The other production modes (the
+PoS stack, rollback) come later; where a script already has one, it says so in its header.
 
 ## Rules every script follows
 
@@ -57,11 +57,13 @@ that. The script refuses when Docker is already there from another source or at 
 | `contracts/` | the canonical deposit contract and the four EIP system-contract deploy transactions, with hashes |
 | `host/install-docker.sh` | the Docker host prerequisite |
 | `host/rehearsal-fw.sh` | iptables/ip6tables isolation of the rehearsal user |
+| `host/p2p-fw.sh` | nftables: P2P only between the three servers, from the freeze to the relaunch |
+| `host/gateway.sh` | nginx :8585 during the freeze: migration error, read-only node, original |
 | `scripts/` | the steps below; `lib.sh` is shared |
 | `test-machine/g12-nimbus.sh` | gate G12 on the test machine: the outside, keyless Nimbus |
 | `offline-sign/` | the maintainers' offline batch signer (Node, `ethers` 6.17.0 with its lockfile); never used on a server |
 | `scripts/py/` | standard-library helpers (keccak, RLP, deposits, unsigned batches, chain config, BeaconState patch, balance sample) |
-| `test/` | offline tests: `test_py.py` and `test-scripts.sh`, `test-g12.sh`, `test-forks.sh`, `test-rehearsal-steps.sh` (fake RPC, stub docker and iptables) |
+| `test/` | offline tests: `test_py.py` and `test-scripts.sh`, `test-g12.sh`, `test-forks.sh`, `test-rehearsal-steps.sh`, `test-freeze.sh` (fake RPC, stub docker and iptables); `test-p2p-fw.sh` (real nft in its own network namespace) |
 | `guard/` | keyless-sender guard (PR #9) |
 
 ## Rehearsal 1 runbook (srv-c, Dec 23 UTC)
@@ -79,7 +81,7 @@ those of plan section 5.
 | 5 | `scripts/init-validator-keys.sh --rehearsal` (3 × 21 throwaway keys) | 4.6 | — |
 | 6 | `scripts/check-deposit-data.sh --rehearsal` | 4.6 | — |
 | 7 | `scripts/rehearsal-deposits.sh` (63 deposits from the throwaway key, then `verify-deposits.sh`) | 4.6 | — |
-| 8 | `scripts/freeze.sh --rehearsal` (block `N`, `freeze.json`, balance sample) | 4.2 | — |
+| 8 | `scripts/freeze.sh --rehearsal` (P2P firewall of the copy, block `N`, etherbase check, `freeze.json`, balance sample) | 4.2 | — |
 | 9 | `scripts/readonly-node.sh --rehearsal` (runs `check-readonly.sh`) | 4.2.1 | G10 |
 | 10 | `scripts/render-chain-config.sh --rehearsal` | 4.4, 4.6 | G3 |
 | 11 | `scripts/upgrade-el.sh --rehearsal --path direct` | 4.3 | G1, G4, G8 |
@@ -131,6 +133,79 @@ refuses a datadir upgraded for another `genesis.json`.
    `scripts/g12-window.sh check` on `srv-c`.
 4. `scripts/g12-window.sh close`, also when the test failed.
 
+## Production freeze runbook (Jan 5, all three servers)
+
+Plan section 4.2. Run as root on `srv-a`, `srv-b` and `srv-c`. **All three servers finish a step before
+any server starts the next one**: the servers do not talk to each other, so the maintainers keep that
+order. Each step refuses until the one before it is done on that server. Nothing here sends a transaction
+on 1912, except step 10: it sends one test transaction, which nobody owns, to the isolated read-only
+node only. No date is in the scripts.
+
+**Before the freeze day**
+
+- Fill in the freeze lines of `config/host.env`: the same `MESH_SERVERS` and `SERVER_ETHERBASES` on all
+  three servers, `NGINX_RPC_SITE`, `READONLY_UPSTREAM`, `PROD_MINER_DATADIR`.
+- `scripts/preflight.sh` passes. It also names a missing tool (`nft`, `zstd`, `rsync`).
+- `srv-a` has Docker (`host/install-docker.sh --check`): the read-only node runs there.
+- Dry run on every server, which only reads: `scripts/freeze.sh --dry-run --production close-p2p`
+  and `stop-miner`. The first lists the outside peers, says whether outside miners are active, and
+  shows that the server's kernel accepts the firewall rules (important on `srv-b`, a container).
+
+| # | Where | Command | Result |
+|---|---|---|---|
+| 1 | all | **Required: the offline key backup.** `scripts/backup.sh keys` lists the key files (paths only). The maintainers copy them to offline media themselves and check the copy. The backup in step 11 never contains a key, and a rollback needs the node keys | the maintainers confirm it for all three servers |
+| 2 | all | `scripts/freeze.sh --production check --offline-key-backup-done --deployer-nonce <n> <a.json> <b.json> <c.json>` | guard OK, 63 deposits verified, the deployer's nonce as expected, nothing pending. Then remove the guard's cron |
+| 3 | all | `... --production gateway` | :8585 answers the migration error |
+| 4 | all | `... --production close-p2p` | P2P only between the three servers, IPv4 and IPv6; `H3` |
+| 5 | all | `... --production stop-miner` | this server mines no more; `H4` |
+| 6 | all | `... --production head` | the head stood still for 2 minutes; `/var/lib/cointmu-mainnet/head-<server>.json` |
+| 7 | all | Copy the three head files to each server, then `... --production agree <the three files>` | the same `N` everywhere |
+| 8 | all | `... --production record <a.json> <b.json> <c.json> [<0x address>...]` (addresses: the explorer's top holders) | `freeze.json`, `validators.txt`, `balances-N.json`. **Compare the sha256 of `freeze.json` between the servers** |
+| 9 | all | `... --production stop` | every geth stopped cleanly; a reboot starts none. Silence the node alerts |
+| 10 | `srv-a`, then all | On `srv-a`: `scripts/readonly-node.sh --production`. When it passes: `host/gateway.sh readonly` on `srv-a`, then on `srv-b` and `srv-c` | balances readable again on :8585 |
+| 11 | all | `scripts/backup.sh create` | archives and `SHA256SUMS` in `/var/backups/cointmu-mainnet/<server>` |
+| 12 | all | The maintainers copy that directory to the telemetry VM (`srv-b`'s also to a second host), with `scripts/backup.sh` next to it. On each copy: `backup.sh verify <dir>` | the printed sha256 is the same on every copy |
+| 13 | all | `scripts/backup.sh restore-test <dir> --sample /var/lib/cointmu-mainnet/balances-N.json` | both archived datadirs start at `N` with the right hash and balances |
+
+If a step fails:
+
+- **Step 5, pending transactions:** wait for the next blocks and run it again. `--accept-pending` goes on
+  and loses them; that is the maintainers' decision.
+- **Step 7, a block from an outside miner:** the script names the last good block and changes nothing. Find
+  and close the outside path. Then the maintainers set every server back to that block by hand
+  (`debug_setHead`), start the miners again and repeat from step 4.
+- **Going back before step 9:** start the miner app again, `host/p2p-fw.sh remove`, then
+  `host/gateway.sh restore`, on every server.
+
+`check-readonly.sh` first proves that the node has no P2P: no listener, no discovery, 0 peers, and
+that the URL is that container's own. If any check fails, it stops and sends nothing. The test
+transaction has a random signature that is valid for an address nobody has a key for, so no private key
+exists at any time, neither on disk nor in memory.
+
+### When to open P2P again
+
+`host/p2p-fw.sh remove` runs **once, on relaunch day**, not earlier. Until then the firewall is also what
+keeps the new chain private. While it is on, the geth user can reach only loopback and the three servers:
+`git pull` or `curl` as that user fails, and so does an outgoing `ssh`. The order:
+
+1. Epoch `E`+2 is verified and the maintainers have decided to relaunch (the point of no return).
+2. Check on every server that no PoW geth runs and that PM2 would start none (`pm2 ls`: `stopped`).
+   Otherwise outside 1.x nodes would connect to it and mine a second chain on top of `N`.
+3. `host/p2p-fw.sh remove` on `srv-a`, `srv-b` and `srv-c`, **before** the new bootnodes and pins are
+   published. Outside peers get no answer until this is done.
+4. From outside, check that the new P2P port of each server answers.
+5. `host/gateway.sh` and RPC writes go to the new nodes (their own runbook), then
+   `scripts/readonly-node.sh --production --remove` on `srv-a`.
+
+In a rollback (plan 4.10) `remove` comes later than the restart: only after the server miners have added
+blocks on top of `N`.
+
+Do not restart or reload `nftables.service` while the firewall is on: that empties every table. If it
+happened, run `host/p2p-fw.sh apply` again; `check` finds it.
+
+The firewall covers the old geth's user and P2P ports. The PoS containers run as other users and ports;
+their own isolation in the private window comes with the PoS stack.
+
 ## Real 1912: signing in an offline batch
 
 For the deposit contract (plan 4.5) and the 63 deposits (plan 4.6). The scripts and the signer send
@@ -170,8 +245,12 @@ mainnet/test/test-scripts.sh
 mainnet/test/test-g12.sh
 mainnet/test/test-forks.sh
 mainnet/test/test-rehearsal-steps.sh
+mainnet/test/test-freeze.sh
+sudo unshare -n mainnet/test/test-p2p-fw.sh
+sudo env GETH110=/path/to/geth-1.10.26 mainnet/test/test-freeze.sh   # backup, restore and read-only for real
 (cd mainnet/offline-sign && npm ci --ignore-scripts) && node --test mainnet/test/test-signer.mjs
 git ls-files -z '*.sh' | xargs -0 shellcheck -x --source-path=SCRIPTDIR --severity=warning
 ```
 
-No test needs root, Docker or a network beyond 127.0.0.1 (`npm ci` downloads the signer's packages). CI runs all of them.
+No test needs Docker or a network beyond 127.0.0.1 (`npm ci` downloads the signer's packages). Only the two
+`sudo` lines need root, for a network namespace of their own; they do not touch the host's rules. CI runs all of them.
