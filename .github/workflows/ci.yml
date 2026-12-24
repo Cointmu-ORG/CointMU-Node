@@ -102,6 +102,42 @@ jobs:
       - name: Production freeze, RPC front and backup with stub geth, PM2 and nginx (localhost only)
         run: mainnet/test/test-freeze.sh
 
+      - name: PoS stack, holds, alerts and moving E with stub docker and systemd (localhost only)
+        run: mainnet/test/test-pos.sh
+
+  pos-real-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      # The versions of mainnet/config/images.env, as the projects' own linux-amd64 builds.
+      GETH117_BUILD: geth-linux-amd64-1.17.11-8f1cb155
+      GETH117_SHA256: 47e139a3c1f5920fe334edc1b0001d373918ab65dbb8a019adc349c6072025ab
+      LIGHTHOUSE_VERSION: v8.3.3
+      LIGHTHOUSE_SHA256: 951eec412c675e71193541270d15e470f4bd55e6b5d0e8f9f23a4d264b906d6b
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned geth and Lighthouse
+        run: |
+          set -euo pipefail
+          lighthouse="lighthouse-$LIGHTHOUSE_VERSION-x86_64-unknown-linux-gnu.tar.gz"
+          mkdir "$RUNNER_TEMP/pos"
+          cd "$RUNNER_TEMP/pos"
+          curl -fsSLo geth.tar.gz "https://gethstore.blob.core.windows.net/builds/$GETH117_BUILD.tar.gz"
+          curl -fsSLo lighthouse.tar.gz "https://github.com/sigp/lighthouse/releases/download/$LIGHTHOUSE_VERSION/$lighthouse"
+          printf '%s  %s\n' "$GETH117_SHA256" geth.tar.gz "$LIGHTHOUSE_SHA256" lighthouse.tar.gz | sha256sum -c -
+          tar -xzf geth.tar.gz
+          tar -xzf lighthouse.tar.gz
+
+      - name: Trusted peers after restarts, and validator client exits, with the real programs (no network)
+        run: >-
+          sudo env GETH117="$RUNNER_TEMP/pos/$GETH117_BUILD/geth" LIGHTHOUSE="$RUNNER_TEMP/pos/lighthouse"
+          unshare -n mainnet/test/test-pos-real.sh
+
   freeze-host-test:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
