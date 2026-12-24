@@ -81,23 +81,27 @@ case "\$3" in
   *miner.stop*) echo null ;;
 esac
 EOF
-# PM2: the state of the two apps in pm2/<app>; save writes the dump a reboot starts from.
-mkdir -p "$work/pm2"
+# PM2: the state of the two apps in pm2/<app>; save writes the dump a reboot starts from; stop makes geth
+# log a clean stop, unless the test says "unclean".
+mkdir -p "$work/pm2" "$work/pm2-logs"
 stub "$work/prod-bin/pm2" << EOF
 #!/usr/bin/env bash
-apps() { for f in "$work"/pm2/*; do printf '%s{%s"name":"%s",%s"status":"%s"}%s' "\$sep" "\$1" "\$(basename "\$f")" "\$2" "\$(cat "\$f")" "\$3"; sep=,; done; }
+apps() { for f in "$work"/pm2/*; do n="\$(basename "\$f")"; printf '%s{%s"name":"%s",%s"status":"%s"%s}' "\$sep" "\$1" "\$n" "\$2" "\$(cat "\$f")" "\${3//@/\$n}"; sep=,; done; }
 case "\$1" in
-  jlist) echo "[\$(apps '' '"pm2_env":{' '}')]" ;;
+  jlist) echo "[\$(apps '' '"pm2_env":{' ",\"pm_err_log_path\":\"$work/pm2-logs/@\",\"kill_timeout\":\$(cat "$work/kill-timeout" 2> /dev/null || echo 60000)}")]" ;;
   save) [[ -e "$work/pm2-save-broken" ]] || echo "[\$(apps '' '' '')]" > "$work/home/.pm2/dump.pm2" ;;
+  stop)
+    echo stopped > "$work/pm2/\$2"
+    [[ "\$2" != cointmu-node ]] || rm -f "$work/geth-running"
+    [[ -e "$work/unclean" ]] || echo "INFO Blockchain stopped" >> "$work/pm2-logs/\$2" ;;
 esac
 EOF
+# srv-a's own script: it ignores its arguments and stops both. The freeze must not use it.
 stub "$prod/soft-shutdown.sh" << EOF
 #!/usr/bin/env bash
-[[ ! -e "$work/unclean" ]] || exit 1
-echo stopped > "$work/pm2/\$1"
-[[ "\$1" != cointmu-node ]] || rm -f "$work/geth-running"
+echo stopped | tee "$work/pm2/cointmu-node" > "$work/pm2/cointmu-miner"
 EOF
-online() { echo online > "$work/pm2/cointmu-node"; echo online > "$work/pm2/cointmu-miner"; touch "$work/geth-running"; }
+online() { echo online > "$work/pm2/cointmu-node"; echo online > "$work/pm2/cointmu-miner"; echo "INFO Blockchain stopped" | tee "$work/pm2-logs/cointmu-node" > "$work/pm2-logs/cointmu-miner"; touch "$work/geth-running"; }
 online
 
 # chain [miner of block 9] : head 10, two deposits in the contract, blocks mined by the servers.
@@ -186,9 +190,11 @@ expect "close-p2p again" 0 "only server processes are peers" freeze close-p2p
 
 echo 3 > "$work/geth/pending"
 expect "stop-miner refuses with pending transactions" 1 "3 pending transaction" freeze stop-miner
-touch "$work/unclean"
-expect "stop-miner fails when the miner does not stop cleanly" 1 "did not stop cleanly" freeze stop-miner --accept-pending
-rm "$work/unclean"
+echo 1600 > "$work/kill-timeout"
+expect "stop-miner refuses when PM2 would kill geth too early" 1 "kills cointmu-miner after 1600 ms" freeze stop-miner --accept-pending
+rm "$work/kill-timeout"; touch "$work/unclean"
+expect "stop-miner fails when the miner does not stop cleanly, whatever an older log line says" 1 "did not stop cleanly" freeze stop-miner --accept-pending
+rm "$work/unclean"; echo online > "$work/pm2/cointmu-miner"
 expect "stop-miner records H4" 0 "H4 = 10" freeze stop-miner --accept-pending
 expect "the miner app is stopped, the node runs" 0 "" file_is "$work/pm2/cointmu-node" online
 
