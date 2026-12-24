@@ -6,8 +6,10 @@ The scenario is read on every request, so a test can change it between runs:
   {"chain_id": "0x778", "block_number": "0x..", "peer_count": "0x0",
    "blocks": {"<0x number>": {block}}, "accounts": {"<address lowercase>": {"balance", "nonce", "code"}},
    "calls": {"<4-byte selector>": "<result>"}, "logs": [log, ...], "txs": {"<hash>": {tx}},
+   "receipts": {"<tx hash>": {receipt}},
    "txpool_pending": "0x0", "errors": {"<method>": "<message>"}, "results": {"<method>": <result>},
    "beacon": {"<GET path with query>": <JSON reply>}}   (beacon API, GET; 404 when absent)
+Like a non-archive geth, it refuses state older than the last 128 blocks.
 """
 import http.server
 import json
@@ -16,12 +18,23 @@ from pathlib import Path
 
 SCENARIO, PORT_FILE = Path(sys.argv[1]), Path(sys.argv[2])
 ZERO = "0x0"
+STATE_BLOCKS = 128  # geth without --gcmode archive keeps the state of this many recent blocks
+STATE_METHODS = ("eth_getBalance", "eth_getTransactionCount", "eth_getCode", "eth_call")
 
 
 def block_for(s: dict, tag: str):
     if tag == "latest":
         tag = s.get("block_number", ZERO)
     return s.get("blocks", {}).get(tag)
+
+
+def state_error(s: dict, method: str, params: list):
+    """The error of a non-archive geth for state it no longer has, else None."""
+    if method not in STATE_METHODS or not params[1].startswith("0x"):
+        return None
+    if int(s.get("block_number", ZERO), 16) - int(params[1], 16) < STATE_BLOCKS:
+        return None
+    return "missing trie node (path ) <nil>"
 
 
 def answer(s: dict, method: str, params: list):
@@ -41,6 +54,7 @@ def answer(s: dict, method: str, params: list):
         "eth_getCode": lambda: account().get("code", "0x"),
         "eth_call": lambda: s.get("calls", {})[params[0]["data"][:10]],
         "eth_getTransactionByHash": lambda: s.get("txs", {}).get(params[0]),
+        "eth_getTransactionReceipt": lambda: s.get("receipts", {}).get(params[0]),
         "txpool_status": lambda: {"pending": s.get("txpool_pending", ZERO), "queued": ZERO},
         "eth_getLogs": lambda: [
             log for log in s.get("logs", [])
@@ -59,6 +73,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         reply = {"jsonrpc": "2.0", "id": request["id"]}
         if request["method"] in scenario.get("errors", {}):
             reply["error"] = {"code": -32000, "message": scenario["errors"][request["method"]]}
+        elif missing_state := state_error(scenario, request["method"], request["params"]):
+            reply["error"] = {"code": -32000, "message": missing_state}
         else:
             try:
                 reply["result"] = answer(scenario, request["method"], request["params"])

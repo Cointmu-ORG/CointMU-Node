@@ -75,18 +75,56 @@ expect "the key-creation testnet dir has both block files (Lighthouse v8.3.3)" 0
 runtime="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["alloc"]["0x00000000219ab540356cBB839Cbe05303d7705Fa"]["code"])' "$mainnet/../devnet/chain-config/genesis.json")"
 count_hex() { python3 -I -c 'import sys; n = int(sys.argv[1]); print("0x" + (32).to_bytes(32, "big").hex() + (8).to_bytes(32, "big").hex() + n.to_bytes(8, "little").hex().ljust(64, "0"))' "$1"; }
 empty_root=0xd70a234731285c6804c2a4f56711ddb8c82c99740f207854891028af34e27e5e
+# contract_scenario <runtime code> <count> [creation input] [receipt status] : the contract was created
+# in block 7 and the head is block 1000, so a non-archive node no longer has the state of block 7.
+creation="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["bytecode"])' "$mainnet/contracts/deposit-contract.json")"
 contract_scenario() {
-  scenario "{\"accounts\": {\"${DEPOSIT_CONTRACT,,}\": {\"code\": \"$1\"}}, \"calls\": {\"0x621fd130\": \"$(count_hex "$2")\", \"0xc5f2892f\": \"$empty_root\"}}"
+  python3 -I - "${DEPOSIT_CONTRACT,,}" "$1" "$(count_hex "$2")" "$empty_root" "${3:-$creation}" "${4:-0x1}" > "$work/scenario.json" << 'PY'
+import json, sys
+address, code, count, root, creation, status = sys.argv[1:]
+tx = "0x" + "c1" * 32
+print(json.dumps({
+    "block_number": hex(1000),
+    "blocks": {"0x7": {"number": "0x7", "transactions": [
+        {"hash": "0x" + "c0" * 32, "to": "0x" + "11" * 20, "input": "0x"}, {"hash": tx, "to": None, "input": creation}]}},
+    "receipts": {tx: {"status": status, "contractAddress": address}},
+    "accounts": {address: {"code": code}},
+    "calls": {"0x621fd130": count, "0xc5f2892f": root}}))
+PY
 }
+verify_contract() { "$mainnet/scripts/deploy-deposit.sh" --verify "$DEPOSIT_CONTRACT" --block 7 --rpc "$url" "$@"; }
 contract_scenario "$runtime" 0
-expect "deploy-deposit --verify accepts the canonical contract" 0 "verified: canonical code" \
-  "$mainnet/scripts/deploy-deposit.sh" --verify "$DEPOSIT_CONTRACT" --block 7 --rpc "$url"
+expect "deploy-deposit --verify works 993 blocks later on a non-archive node" 0 "verified: canonical code, 0 deposits" \
+  verify_contract --out "$work/verified.env"
+expect "and records the contract" 0 "DEPOSIT_CONTRACT_BLOCK=7" cat "$work/verified.env"
 contract_scenario 0x6080 0
-expect "deploy-deposit --verify refuses other code" 1 "not the canonical deposit contract" \
-  "$mainnet/scripts/deploy-deposit.sh" --verify "$DEPOSIT_CONTRACT" --block 7 --rpc "$url"
+expect "deploy-deposit --verify refuses other code" 1 "not the canonical deposit contract" verify_contract
+contract_scenario "$runtime" 0 0x6080
+expect "deploy-deposit --verify refuses another creation code" 1 "no transaction in block 7" verify_contract
+contract_scenario "$runtime" 0 "$creation" 0x0
+expect "deploy-deposit --verify refuses a failed creation" 1 "no transaction in block 7" verify_contract
+expect "deploy-deposit --verify refuses a block without the creation" 1 "no block 9 " \
+  "$mainnet/scripts/deploy-deposit.sh" --verify "$DEPOSIT_CONTRACT" --block 9 --rpc "$url"
 contract_scenario "$runtime" 1
-expect "deploy-deposit --verify refuses a used contract" 1 "expected 0" \
-  "$mainnet/scripts/deploy-deposit.sh" --verify "$DEPOSIT_CONTRACT" --block 7 --rpc "$url"
+expect "deploy-deposit --verify refuses a count that the logs do not show" 1 "count is 1, but the logs show 0" verify_contract
+# used_contract : two deposits since the creation, in the logs and in the contract's count and root.
+used_contract() {
+  contract_scenario "$runtime" 2
+  python3 -I - "$here" "$work/scenario.json" << 'PY'
+import json, sys
+sys.path.insert(0, sys.argv[1])
+from test_py import deposits, ethcodec, event_log, vector_entries
+scenario, entries = json.load(open(sys.argv[2])), vector_entries()
+scenario["logs"] = [event_log(e, i, f"0x{i:064x}") for i, e in enumerate(entries)]
+scenario["calls"]["0xc5f2892f"] = "0x" + deposits.deposit_tree_root([ethcodec.unhex(e["deposit_data_root"]) for e in entries]).hex()
+json.dump(scenario, open(sys.argv[2], "w"))
+PY
+}
+used_contract
+expect "deploy-deposit --verify passes a contract with logged deposits" 0 "verified: canonical code, 2 deposits" verify_contract
+rm "$work/verified.env"
+expect "but does not record a used contract" 1 "already has 2 deposit" verify_contract --out "$work/verified.env"
+expect "and writes no file for it" 1 "" test -e "$work/verified.env"
 scenario '{"chain_id": "0x4ab9"}'
 expect "deploy-deposit --verify refuses another chain" 1 "is not chain 1912" \
   "$mainnet/scripts/deploy-deposit.sh" --verify "$DEPOSIT_CONTRACT" --block 7 --rpc "$url"

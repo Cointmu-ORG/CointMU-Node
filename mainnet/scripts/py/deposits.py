@@ -8,6 +8,8 @@ the BLS signature check only.
       One line per deposit: deposit(bytes,bytes,bytes,bytes32) calldata, for the maintainers' wallets.
   deposits.py logged-pubkeys LOGS
       The pubkeys already deposited, one per line.
+  deposits.py tree LOGS
+      `<count> <root>` that the contract must report after exactly these logs.
   deposits.py count <eth_call result of get_deposit_count()>
   deposits.py logs --logs LOGS --senders SENDERS --funders "A B" --count N --root R FILE...
       verify-deposits.sh: LOGS is the eth_getLogs result of DepositEvent, SENDERS maps tx hash to
@@ -212,6 +214,13 @@ def cmd_logged_pubkeys(args) -> int:
     return 0
 
 
+def cmd_tree(args) -> int:
+    events = sorted((decode_event(x) for x in json.loads(Path(args.logs).read_text())), key=lambda e: e["index"])
+    leaves = [data_root(e["pubkey"], e["credentials"], e["amount"], e["signature"]) for e in events]
+    print(len(leaves), "0x" + deposit_tree_root(leaves).hex())
+    return 0
+
+
 def cmd_count(args) -> int:
     """get_deposit_count() returns `bytes`: an 8-byte little-endian count."""
     print(int.from_bytes(abi_dynamic_bytes(unhex(args.result), 0), "little"))
@@ -223,6 +232,8 @@ def main() -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
     logged = sub.add_parser("logged-pubkeys")
     logged.add_argument("logs")
+    tree = sub.add_parser("tree")
+    tree.add_argument("logs")
     count = sub.add_parser("count")
     count.add_argument("result")
     check = sub.add_parser("check")
@@ -239,7 +250,7 @@ def main() -> int:
     logs.add_argument("files", nargs="+")
     args = parser.parse_args()
     return {"check": cmd_check, "calldata": cmd_calldata, "logs": cmd_logs, "count": cmd_count,
-            "logged-pubkeys": cmd_logged_pubkeys}[args.cmd](args)
+            "logged-pubkeys": cmd_logged_pubkeys, "tree": cmd_tree}[args.cmd](args)
 
 
 if __name__ == "__main__":

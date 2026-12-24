@@ -440,9 +440,13 @@ Deposit contract (before freeze, real 1912):
 1. The deployer account (section 2.1) deploys the canonical deposit-contract creation code from
    the consensus-specs release. Who pays: the deployer (gas only; 2,146,480 gas by
    `eth_estimateGas` on Dec 17).
-2. Verify: `keccak(eth_getCode)` equals the keccak of the runtime code in the devnet
-   `genesis.json` alloc; `get_deposit_count()` = 0; `get_deposit_root()` = the empty-tree root;
-   record the address and the deploy block (both go into `chainParams.depositContract`).
+2. Verify with `deploy-deposit.sh --verify`: the deploy block holds a successful creation
+   transaction with exactly the pinned creation code, which proves that the contract started empty;
+   `keccak(eth_getCode)` equals the keccak of the runtime code in the devnet `genesis.json` alloc;
+   `get_deposit_count()` and `get_deposit_root()` at the head match the `DepositEvent` logs since the
+   deploy block. It reads no old state, which a non-archive node drops after 128 blocks. `--out`
+   records the address and the deploy block (both go into `chainParams.depositContract`) and
+   requires 0 deposits.
 
 The four keyless contracts (after relaunch, private window between epoch 1 and `E`):
 
