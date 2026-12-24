@@ -228,6 +228,13 @@ expect "verify-deposits refuses an extra (stranger's) deposit" 1 "get_deposit_co
   "$mainnet/scripts/verify-deposits.sh" --dry-run --rpc "$url" --contract-env "$work/contract.env" "$here/fixtures/lighthouse-hoodi-0x01-deposits.json"
 
 # ---- balance_sample.py and check-readonly.sh -----------------------------------------------------
+decode_unowned() {
+  python3 -I "$mainnet/scripts/py/unowned_tx.py" | python3 -I -c '
+import sys
+raw = sys.stdin.read().strip()
+assert raw.startswith("0xf8") and "dead8080820f1" in raw, raw'
+}
+expect "the test transaction is a chain 1912 transfer of 0 to the burn address" 0 "" decode_unowned
 readonly_scenario() {
   python3 -I - "$1" > "$work/scenario.json" << 'PY'
 import json, sys
@@ -248,16 +255,38 @@ expect "balance sample taken" 0 "accounts sampled at block 10" \
   python3 -I "$mainnet/scripts/py/balance_sample.py" take --rpc "$url" --block 10 --out "$work/balances.json" --random 3 --scan-blocks 5
 printf '{"block": 10, "hash": "0x%064x"}\n' 10 > "$work/freeze.json"
 echo cmu-r1-ro > "$work/docker/running"
-echo "--datadir /data --nodiscover --maxpeers 0 --rpc.txfeecap 1e-18 --http" > "$work/docker/args.cmu-r1-ro"
-expect "check-readonly passes a capped, isolated node at N" 0 "read-only check passed" \
-  "$mainnet/scripts/check-readonly.sh" --rpc "$url" --container cmu-r1-ro --freeze "$work/freeze.json" --sample "$work/balances.json"
+ro_args="--config /data/no-p2p.toml --datadir /data --nodiscover --maxpeers 0 --rpc.txfeecap 1e-18 --http --http.addr 127.0.0.1 --http.port"
+echo "$ro_args $port --syncmode full" > "$work/docker/args.cmu-r1-ro"
+check_ro() { "$mainnet/scripts/check-readonly.sh" --rpc "$url" --container cmu-r1-ro --freeze "$work/freeze.json" --sample "$work/balances.json"; }
+# refuses_to_send <name> <pattern> : the check fails, and the node never got a transaction.
+refuses_to_send() {
+  : > "$work/methods"
+  expect "check-readonly $1" 1 "$2" check_ro
+  cp "$work/out" "$work/refusal"
+  expect "and says that it sent nothing" 0 "no transaction was sent" cat "$work/refusal"
+  expect "and the node got none" 1 "" grep -E 'eth_send' "$work/methods"
+}
+expect "check-readonly passes a capped, isolated node at N" 0 "read-only check passed" check_ro
+expect "and the node got both test sends" 0 "^2$" grep -c 'eth_send' "$work/methods"
 readonly_scenario open
-expect "check-readonly fails when a send is accepted" 1 "ACCEPTED: the fee cap does not work" \
-  "$mainnet/scripts/check-readonly.sh" --rpc "$url" --container cmu-r1-ro --freeze "$work/freeze.json" --sample "$work/balances.json"
+expect "check-readonly fails when a send is accepted" 1 "ACCEPTED: the fee cap does not work" check_ro
 readonly_scenario capped
-echo "--datadir /data --maxpeers 0 --http" > "$work/docker/args.cmu-r1-ro"
-expect "check-readonly fails without --nodiscover and the fee cap" 1 "runs without --rpc.txfeecap 1e-18" \
-  "$mainnet/scripts/check-readonly.sh" --rpc "$url" --container cmu-r1-ro --freeze "$work/freeze.json" --sample "$work/balances.json"
+echo '"[\"[::]:30303\",0,30303,0]"' > "$work/docker/p2p"
+refuses_to_send "refuses a node with a P2P listener" "P2P is not off"
+echo '"[\"\",0,0,1]"' > "$work/docker/p2p"
+refuses_to_send "refuses a node with a peer" "P2P is not off"
+echo unknown > "$work/docker/p2p"
+refuses_to_send "refuses a node whose P2P state it cannot read" "P2P is not off"
+rm "$work/docker/p2p"
+echo "$ro_args 1" > "$work/docker/args.cmu-r1-ro"
+refuses_to_send "refuses a URL that is not this container's" "is not the loopback RPC of cmu-r1-ro"
+echo "--datadir /data --maxpeers 0 --http --http.addr 127.0.0.1 --http.port $port " > "$work/docker/args.cmu-r1-ro"
+refuses_to_send "refuses a node without --nodiscover and the fee cap" "runs without --rpc.txfeecap 1e-18"
+echo '{"block": 9, "hash": "0x0"}' > "$work/freeze-other.json"
+echo "$ro_args $port " > "$work/docker/args.cmu-r1-ro"
+cp "$work/freeze.json" "$work/freeze-good.json"; cp "$work/freeze-other.json" "$work/freeze.json"
+refuses_to_send "refuses a node that is not at N" "head 10, N is 9"
+cp "$work/freeze-good.json" "$work/freeze.json"
 python3 -I -c 'import json, sys; s = json.load(open(sys.argv[1])); s["accounts"]["0x%040x" % 0xb0]["balance"] = "0x1"; json.dump(s, open(sys.argv[1], "w"))' "$work/scenario.json"
 expect "balance sample detects a changed balance" 1 "balance: 1 at block 10" \
   python3 -I "$mainnet/scripts/py/balance_sample.py" compare --rpc "$url" --sample "$work/balances.json"
@@ -366,8 +395,8 @@ fi
 host_env
 
 # ---- every script refuses without its required inputs --------------------------------------------
-for script in deploy-deposit init-validator-keys check-deposit-data verify-deposits freeze readonly-node \
-  upgrade-el render-chain-config start deploy-system verify rehearsal-wipe; do
+for script in deploy-deposit init-validator-keys check-deposit-data verify-deposits freeze freeze-production \
+  readonly-node backup upgrade-el render-chain-config start deploy-system verify rehearsal-wipe; do
   expect "$script refuses a bad option" 1 "usage|ERROR" "$mainnet/scripts/$script.sh" --no-such-option
 done
 

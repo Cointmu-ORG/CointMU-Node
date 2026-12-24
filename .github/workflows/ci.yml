@@ -99,6 +99,36 @@ jobs:
       - name: Rehearsal deposits, freeze and re-rendered config with stub docker (localhost only)
         run: mainnet/test/test-rehearsal-steps.sh
 
+      - name: Production freeze, RPC front and backup with stub geth, PM2 and nginx (localhost only)
+        run: mainnet/test/test-freeze.sh
+
+  freeze-host-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      # The official linux-amd64 build of the version that chain 1912 runs.
+      GETH110_BUILD: geth-linux-amd64-1.10.26-e5eb32ac
+      GETH110_SHA256: 86156f29bd9e36af69a01450fd711dd2704bbc379c6995795a749f6799c9d56a
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: P2P firewall with the real nft, in its own network namespace
+        run: sudo unshare -n mainnet/test/test-p2p-fw.sh
+
+      - name: Install pinned geth 1.10.26
+        run: |
+          set -euo pipefail
+          curl -fsSLo "$RUNNER_TEMP/geth.tar.gz" "https://gethstore.blob.core.windows.net/builds/$GETH110_BUILD.tar.gz"
+          echo "$GETH110_SHA256  $RUNNER_TEMP/geth.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/geth.tar.gz" -C "$RUNNER_TEMP"
+
+      - name: Backup, restore test and read-only node with a real geth on a throwaway chain (no network)
+        run: sudo env GETH110="$RUNNER_TEMP/$GETH110_BUILD/geth" mainnet/test/test-freeze.sh
+
   signer-test:
     runs-on: ubuntu-24.04
     timeout-minutes: 5

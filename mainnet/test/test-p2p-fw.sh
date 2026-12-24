@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# host/p2p-fw.sh with the real nft in its own network namespace: this host's rules are not touched.
+# A second namespace plays the other machines: a server of the mesh and a stranger, IPv4 and IPv6.
+# Needs root in a namespace of its own, nft, ip and python3. systemctl is a stub.
+#   CI:        sudo unshare -n mainnet/test/test-p2p-fw.sh
+#   as a user: unshare -rn mainnet/test/test-p2p-fw.sh   (one uid only: skips the other-user checks)
+set -euo pipefail
+[[ $EUID == 0 && "$(ip -o link show | grep -cv ' lo:')" == 0 ]] ||
+  { echo "run it as root in an empty network namespace: unshare -rn $0"; exit 1; }
+# shellcheck source=lib-test.sh
+source "$(dirname "$0")/lib-test.sh"
+
+readonly SERVER=192.0.2.11 MESH=192.0.2.12 STRANGER=192.0.2.66 SERVER6=2001:db8::11 STRANGER6=2001:db8::66
+readonly P2P=30303 WEB=8585 REMOTE_PORT=41234
+
+pids=()
+trap 'kill "${pids[@]}" "$fake_pid" "$fake2_pid" 2> /dev/null || true; rm -rf "$work"' EXIT
+unshare -n sleep 600 &
+peer=$!; pids+=("$peer")
+until [[ "$(readlink "/proc/$peer/ns/net")" != "$(readlink /proc/self/ns/net)" ]]; do sleep 0.1; done
+there() { nsenter -t "$peer" -n "$@"; }
+ip link set lo up
+ip link add server0 type veth peer name peer0
+ip link set peer0 netns "$peer"
+ip addr add "$SERVER/24" dev server0; ip addr add "$SERVER6/64" dev server0 nodad; ip link set server0 up
+there ip link set lo up
+for address in "$MESH/24" "$STRANGER/24"; do there ip addr add "$address" dev peer0; done
+there ip addr add "$STRANGER6/64" dev peer0 nodad
+there ip link set peer0 up
+python3 -I "$here/probe.py" serve :: "$P2P" "$WEB" & pids+=($!)
+# One server per address: a UDP answer from a shared one would come from the first address.
+for address in "$MESH" "$STRANGER" "$STRANGER6"; do
+  there python3 -I "$here/probe.py" serve "$address" "$REMOTE_PORT" & pids+=($!)
+done
+
+# The geth user: `nobody` as real root, else the namespace's only uid.
+geth_user=root
+if setpriv --reuid nobody --clear-groups true 2> /dev/null; then geth_user=nobody; fi
+as_geth() { if [[ "$geth_user" == root ]]; then "$@"; else setpriv --reuid "$geth_user" --clear-groups "$@"; fi; }
+cp "$here/probe.py" "$work/probe.py"; chmod 755 "$work"
+probe() { python3 -I "$work/probe.py" "$@"; }
+in_from() { there python3 -I "$work/probe.py" "$1" "$3" "$4" "$2"; }           # <proto> <source> <host> <port>
+out_geth() { as_geth python3 -I "$work/probe.py" "$@"; }
+for _ in $(seq 50); do probe tcp 127.0.0.1 "$P2P" && probe tcp "$MESH" "$REMOTE_PORT" && probe tcp "$STRANGER" "$REMOTE_PORT" && probe tcp "$STRANGER6" "$REMOTE_PORT" && break; sleep 0.1; done
+
+cp -R "$mainnet" "$work/mainnet"
+sed -i -e "s#^readonly CONF_DIR=.*#readonly CONF_DIR=$work/etc#" -e "s#^readonly UNIT_DIR=.*#readonly UNIT_DIR=$work/units#" "$work/mainnet/host/p2p-fw.sh"
+mkdir -p "$work/units"
+cat > "$work/bin/systemctl" << EOF
+#!/usr/bin/env bash
+echo "\$*" >> "$work/systemctl-calls"
+# Like systemd: \`show\` exits 0 for a missing unit too.
+[[ "\$1" != show ]] || { [[ "\${*: -1}" == "\$(cat "$work/pm2-unit")" ]] && echo loaded || echo not-found; }
+EOF
+chmod +x "$work/bin/systemctl"
+host_env srv-a
+printf 'PROD_USER=%s\nMESH_SERVERS="%s 192.0.2.13"\n' "$geth_user" "$MESH" >> "$work/config/host.env"
+echo pm2-other.service > "$work/pm2-unit"
+fw() { "$work/mainnet/host/p2p-fw.sh" "$@"; }
+
+all_open() {
+  local proto
+  for proto in tcp udp; do
+    in_from "$proto" "$MESH" "$SERVER" "$P2P" && in_from "$proto" "$STRANGER" "$SERVER" "$P2P" &&
+      in_from "$proto" "$STRANGER6" "$SERVER6" "$P2P" && out_geth "$proto" "$STRANGER" "$REMOTE_PORT" &&
+      out_geth "$proto" "$STRANGER6" "$REMOTE_PORT" || { echo "$proto is not open"; return 1; }
+  done
+}
+
+expect "without the firewall everything connects" 0 "" all_open
+expect "check fails before apply" 1 "is not loaded" fw check
+expect "apply refuses without the geth user's PM2 unit" 1 "no pm2-$geth_user.service" fw apply
+expect "and so does its --dry-run" 1 "no pm2-$geth_user.service" fw --dry-run apply
+expect "and loads nothing" 1 "is not loaded" fw check
+echo "pm2-$geth_user.service" > "$work/pm2-unit"
+expect "apply --dry-run prints the rules" 0 "tcp dport \{ 30303,30304 \} jump p2p_in" fw --dry-run apply
+expect "and loads none" 1 "is not loaded" fw check
+there python3 -I "$work/probe.py" hold "$SERVER" "$P2P" "$STRANGER" "$work/go" > "$work/hold" & hold=$!
+until grep -q connected "$work/hold"; do sleep 0.1; done
+
+expect "apply" 0 "P2P firewall applied" fw apply
+expect "apply again" 0 "P2P firewall applied" fw apply
+expect "check" 0 "P2P firewall OK" fw check
+touch "$work/go"
+expect "a stranger's open connection is cut" 1 "" wait "$hold"
+for proto in tcp udp; do
+  expect "$proto in: a mesh server connects" 0 "" in_from "$proto" "$MESH" "$SERVER" "$P2P"
+  expect "$proto in: loopback connects" 0 "" probe "$proto" 127.0.0.1 "$P2P"
+  expect "$proto in: IPv6 loopback connects" 0 "" probe "$proto" ::1 "$P2P"
+  expect "$proto in: a stranger does not" 1 "" in_from "$proto" "$STRANGER" "$SERVER" "$P2P"
+  expect "$proto in: a stranger on IPv6 does not" 1 "" in_from "$proto" "$STRANGER6" "$SERVER6" "$P2P"
+  expect "$proto out: geth reaches a mesh server" 0 "" out_geth "$proto" "$MESH" "$REMOTE_PORT"
+  expect "$proto out: geth does not reach a stranger" 1 "" out_geth "$proto" "$STRANGER" "$REMOTE_PORT"
+  expect "$proto out: nor on IPv6" 1 "" out_geth "$proto" "$STRANGER6" "$REMOTE_PORT"
+done
+expect "other ports stay open" 0 "" in_from tcp "$STRANGER" "$SERVER" "$WEB"
+if [[ "$geth_user" != root ]]; then
+  expect "other users still reach everything" 0 "" probe tcp "$STRANGER" "$REMOTE_PORT"
+else
+  echo "skip other users: only one uid in this namespace"
+fi
+
+expect "the boot unit loads the same rules before PM2 and is required by it" 0 "^3$" \
+  grep -cE "^ExecStart=.*nft -f $work/etc/p2p-fw.nft|^Before=pm2-$geth_user.service|^RequiredBy=pm2-$geth_user.service" "$work/units/cointmu-p2p-fw.service"
+echo pm2-other.service > "$work/pm2-unit"
+expect "check fails when the PM2 unit is gone" 1 "no pm2-$geth_user.service" fw check
+echo "pm2-$geth_user.service" > "$work/pm2-unit"
+nft delete table inet cmu_p2p
+expect "check fails when the table is gone" 1 "is not loaded" fw check
+nft -f "$work/etc/p2p-fw.nft"
+expect "the file that the unit loads brings it back" 0 "P2P firewall OK" fw check
+nft insert rule inet cmu_p2p p2p_in accept
+expect "check finds an added rule" 1 "was changed after apply" fw check
+expect "apply replaces it" 0 "P2P firewall applied" fw apply
+sed -i 's/192.0.2.13/192.0.2.14/' "$work/config/host.env"
+expect "check finds other servers in host.env" 1 "does not match today's settings" fw check
+sed -i 's/^MESH_SERVERS=.*/MESH_SERVERS="192.0.2.12 example.org"/' "$work/config/host.env"
+expect "apply refuses a server that is not an IPv4 address" 1 "is not a server's IPv4 address" fw apply
+sed -i "s/^MESH_SERVERS=.*/MESH_SERVERS=\"$MESH 192.0.2.13\"/" "$work/config/host.env"
+
+expect "remove" 0 "outside peers can connect again" fw remove
+expect "opens everything again" 0 "" all_open
+expect "takes the boot unit away without stopping PM2" 1 "" grep -E '(^| )stop ' "$work/systemctl-calls"
+expect "remove again is fine" 0 "" fw remove
+
+((failures == 0)) || { echo "$failures failed"; exit 1; }
+echo "all passed"
