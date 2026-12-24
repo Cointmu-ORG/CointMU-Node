@@ -183,7 +183,18 @@ fires() {
 fires "finality" "finality is 5 epochs behind" 'change "s[\"beacon\"][\"/eth/v1/beacon/states/head/finality_checkpoints\"][\"data\"][\"finalized\"][\"epoch\"] = \"95\""' healthy
 fires "a validator that is not live" "0 of 1 validators live" 'change "s[\"beacon\"][\"/eth/v1/validator/liveness/99\"][\"data\"][0][\"is_live\"] = False"' healthy
 fires "geth down" "cmu-pos-geth does not run" 'container cmu-pos-geth false 1' healthy
-fires "a held validator client" "cmu-pos-vc does not run, HELD: .*failed" 'container cmu-pos-vc false 1; vc status > /dev/null' 'healthy; rm -f "$sd/vc.hold"'
+fires "a held validator client" "cmu-pos-vc does not run, HELD: .*operator: by hand" 'container cmu-pos-vc false 1; vc hold "by hand" > /dev/null' 'healthy; rm -f "$sd/vc.hold"'
+fires "a validator client that just exited 1" "cmu-pos-vc does not run, HELD: .*the validator client failed \(exit 1\)" \
+  'rm -f "$sd/vc.hold"; container cmu-pos-vc false 1' 'healthy; rm -f "$sd/vc.hold"'
+fires "a doppelganger, whatever the exit code" "cmu-pos-vc does not run, HELD: .*a doppelganger was detected \(exit 0\)" \
+  'rm -f "$sd/vc.hold"; container cmu-pos-vc false 0 "CRIT Doppelganger(s) detected"' 'healthy; rm -f "$sd/vc.hold"'
+fires "a clean stop has no hold" "cmu-pos-vc does not run$" 'container cmu-pos-vc false 0' healthy
+expect "  and writes none" 1 "" test -e "$sd/vc.hold"
+fires "docker does not answer" "docker does not answer" 'touch "$work/docker/down"' 'rm -f "$work/docker/down"'
+touch "$work/docker/down"
+expect "  and no container is called stopped" 0 "" alert
+expect "  (one message)" 1 "" grep "does not run" "$work/alerts"
+rm -f "$work/docker/down"; expect "  (cleared)" 0 "resolved: docker" alert
 fires "a missing disk margin" "only 5 % of the disk" 'echo 95 > "$work/disk"' 'echo 50 > "$work/disk"'
 fires "a stalled disk" "waited for the disk 72 %" 'sed -i "s/avg300=[0-9.]*/avg300=72.10/" "$work/psi"' 'sed -i "s/avg300=[0-9.]*/avg300=0.10/" "$work/psi"'
 fires "the clock" "not synchronized \(offset 0.7s\)" 'sed -i "s/0.0001/0.7/" "$work/bin/chronyc"' 'sed -i "s/0.7/0.0001/" "$work/bin/chronyc"'

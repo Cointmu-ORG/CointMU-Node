@@ -3,6 +3,7 @@
 #   head         geth's head did not move since the last run, or geth does not answer
 #   finality     more than 2 epochs behind the head
 #   validators   fewer validators live than this server carries
+#   docker       it does not answer, so nothing is known about the containers
 #   process:*    a container does not run; for the validator client also why (hold, waiting)
 #   el-peers, bn-peers  fewer than the other servers
 #   ntp          not synchronized, or the offset is too large
@@ -19,6 +20,7 @@ source "$(dirname "$0")/../scripts/lib-ntp.sh"
 
 readonly ALERT_ROOT=/var/lib/cointmu-mainnet-alert
 readonly WEBHOOK_TIMEOUT_SECONDS=10
+readonly DOCKER_TIMEOUT_SECONDS=10
 readonly MAX_FINALITY_LAG_EPOCHS=2
 readonly MIN_FREE_DISK_PERCENT=10
 # Share of the last 5 minutes in which every runnable task waited for the disk (kernel PSI, "full
@@ -56,12 +58,16 @@ condition() {
 }
 
 check_processes() {
-  local role reason
+  local role reason held
+  timeout "$DOCKER_TIMEOUT_SECONDS" docker ps -q > /dev/null 2>&1 || { condition docker "docker does not answer: the state of the containers is unknown"; return; }
+  condition docker ""
   for role in $pos_roles; do
     if pos_running "$role"; then condition "process:$role" ""; continue; fi
     reason="$(pos_name "$role") does not run"
     if [[ "$role" == vc ]]; then
-      if [[ -e "$(vc_hold_file)" ]]; then reason+=", HELD: $(cat "$(vc_hold_file)")"
+      # Also right after an exit 1 or a doppelganger, when no start has written the hold file yet.
+      if ! held="$(vc_hold_reason 2> /dev/null)"; then reason+=", reason unknown: docker does not answer"
+      elif [[ -n "$held" ]]; then reason+=", HELD: $held"
       elif systemctl is-active --quiet "cointmu-vc@$pos_instance"; then reason+=", waiting: $(vc_missing)"; fi
     fi
     condition "process:$role" "$reason"
