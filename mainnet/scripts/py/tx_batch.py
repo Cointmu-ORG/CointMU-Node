@@ -6,7 +6,9 @@ standard library only. Holds no key and sends nothing.
   tx_batch.py deposits --from A --nonce N --gas G --gas-price W --out FILE --contract C --done D FILE...
       deposit() with 32 CMU for every entry of the deposit files (plan 4.6), without the pubkeys
       listed in D (already deposited).
-Both write FILE and print each transaction with its data hash, and the sha256 of FILE.
+  tx_batch.py fundings --from A --nonce N --gas G --gas-price W --out FILE --value WEI LABEL=ADDRESS...
+      A plain transfer of WEI to each address: the keyless senders of the system contracts (plan 4.5).
+All write FILE and print each transaction with its data hash, and the sha256 of FILE.
 """
 import argparse
 import hashlib
@@ -46,6 +48,12 @@ def deposit_transactions(args: argparse.Namespace) -> list:
             for i, e in enumerate(entries)]
 
 
+def funding_transactions(args: argparse.Namespace) -> list:
+    pairs = [entry.split("=", 1) for entry in args.targets]
+    return [transaction(args, i, f"funding of the {label} sender", to_checksum(address.removeprefix("0x").lower()), args.value, "0x")
+            for i, (label, address) in enumerate(pairs)]
+
+
 def describe(sender: str, tx: dict) -> str:
     to = tx["to"] or f"contract creation at {create_address(sender, tx['nonce'])}"
     data_hash = "0x" + keccak256(unhex(tx["data"])).hex()
@@ -56,8 +64,8 @@ def describe(sender: str, tx: dict) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="cmd", required=True)
-    contract, deposits = sub.add_parser("deposit-contract"), sub.add_parser("deposits")
-    for command in (contract, deposits):
+    contract, deposits, fundings = (sub.add_parser(name) for name in ("deposit-contract", "deposits", "fundings"))
+    for command in (contract, deposits, fundings):
         command.add_argument("--from", dest="sender", required=True)
         for flag in ("--nonce", "--gas", "--gas-price"):
             command.add_argument(flag, type=int, required=True)
@@ -66,8 +74,11 @@ def main() -> int:
     deposits.add_argument("--contract", required=True)
     deposits.add_argument("--done", required=True)
     deposits.add_argument("files", nargs="+")
+    fundings.add_argument("--value", type=int, required=True)
+    fundings.add_argument("targets", nargs="+")
     args = parser.parse_args()
-    transactions = contract_transactions(args) if args.cmd == "deposit-contract" else deposit_transactions(args)
+    writers = {"deposit-contract": contract_transactions, "deposits": deposit_transactions, "fundings": funding_transactions}
+    transactions = writers[args.cmd](args)
     if not transactions:
         print("nothing to sign: every pubkey is deposited already", file=sys.stderr)
         return 1
