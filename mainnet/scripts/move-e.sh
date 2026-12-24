@@ -128,7 +128,11 @@ all_name_new_e() {
   done
 }
 
-begin_move() { if ((!DRY_RUN)); then echo "$new_e" > "$move_file"; fi; }
+begin_move() {
+  # The rehearsal has this directory only after pos-units.sh --rehearsal adopt. An existing one keeps its mode.
+  run mkdir -p -m 750 "$pos_state_dir"
+  if ((!DRY_RUN)); then echo "$new_e" > "$move_file"; fi
+}
 
 check_nodes() {
   local instance

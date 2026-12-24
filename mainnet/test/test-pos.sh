@@ -332,8 +332,8 @@ cat > "$work/docker/nodes" << EOF
 #!/usr/bin/env bash
 [[ "\$*" != "\$(cat "$work/fail-on")" ]] || exit 1
 [[ "\$1" == start ]] && echo "true 0" > "$work/docker/\$2.state" || echo "false 0" > "$work/docker/\$2.state"
-[[ "\$2" == cmu-pos-bn ]] || exit 0
-if [[ "\$1" == stop ]]; then echo '{}' > "$work/scenario.json"; else cp "$work/new.json" "$work/scenario.json"; fi
+case "\$2" in *-bn) scenario="$work/scenario.json" ;; *-bn-b) scenario="$work/scenario2.json" ;; *) exit 0 ;; esac
+if [[ "\$1" == stop ]]; then echo '{}' > "\$scenario"; else cp "$work/new.json" "\$scenario"; fi
 EOF
 cat > "$work/bin/install" << EOF
 #!/usr/bin/env bash
@@ -381,13 +381,24 @@ expect "  and leaves no mark" 1 "" test -e "$sd/move-e"
 old_state; rm -f "$work/docker/"*.state
 sed -i 's/^SERVER_LABEL=.*/SERVER_LABEL=srv-c/' "$work/config/host.env"
 sed -i "s/^R_EL117B_HTTP_PORT=.*/R_EL117B_HTTP_PORT=$port2/" "$work/config/rehearsal.env"
-cp "$work/cc-before/"* "$r/chain-config/"; mkdir -p "$r/state/pos-a"; echo 2000 > "$r/state/pos-a/move-e"
+cp "$work/cc-before/"* "$r/chain-config/"
 cp "$work/new.json" "$work/scenario.json"
 pair() { "$patched/scripts/move-e.sh" --dry-run --rehearsal --e 2000; }
 echo '{}' > "$work/scenario2.json"
 expect "one of two pairs done: the move goes on" 0 "DRY-RUN: docker stop .* cmu-r1-el117-b" pair
 cp "$work/new.json" "$work/scenario2.json"
 expect "both done: only the validator clients are started" 0 "have E=2000 already" pair
+
+# For real, before pos-units.sh --rehearsal adopt has made the instances' state directories.
+sed -i "s/^REHEARSAL_USER=.*/REHEARSAL_USER=$(id -un)/" "$work/config/rehearsal.env"
+cp "$work/old.json" "$work/scenario.json"; cp "$work/old.json" "$work/scenario2.json"
+expect "a rehearsal before adopt has no state directory" 1 "" test -e "$r/state/pos-a"
+echo "stop cmu-r1-bn" > "$work/fail-on"
+expect "  a move that fails there" 1 "step stop-stack failed" "$patched/scripts/move-e.sh" --rehearsal --e 2000
+echo none > "$work/fail-on"
+expect "  is finished by the same command" 0 "going on with the unfinished move to E=2000" "$patched/scripts/move-e.sh" --rehearsal --e 2000
+expect "  E has moved" 0 "^e_epoch=2000$" cat "$r/chain-config/pins.txt"
+expect "  and nothing is left unfinished" 1 "" test -e "$r/state/pos-a/move-e"
 
 ((failures == 0)) || { echo "$failures failed"; exit 1; }
 echo "all passed"
