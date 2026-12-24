@@ -15,8 +15,13 @@
   chain_config.py check-forks --genesis-json G --config-yaml C --genesis-time T
       Reads both rendered files back: every EL fork time = genesis time + its CL epoch x 192 s, and
       the blob schedule starts with Fulu.
+  chain_config.py move-e --dir D --out O --e-epoch E
+      Moves Cancun, Prague and Osaka to E, E+1 and E+2 (plan 4.5 step 4): writes genesis.json,
+      config.yaml and pins.txt to O. genesis.ssz holds no later fork and stays as it is. The output
+      depends only on D and E, so every server gets the same bytes.
 """
 import argparse
+import hashlib
 import json
 import re
 import sys
@@ -103,6 +108,35 @@ def cmd_check_forks(args) -> int:
     return 1 if problems else 0
 
 
+def moved_pins(pins: str, files: dict[str, str], epochs: dict[str, int]) -> str:
+    for name, text in files.items():
+        pins = re.sub(rf"^[0-9a-f]{{64}}  {re.escape(name)}$", f"{hashlib.sha256(text.encode()).hexdigest()}  {name}", pins, flags=re.M)
+    for key, epoch in epochs.items():
+        pins = re.sub(rf"^{key}=\d+$", f"{key}={epoch}", pins, flags=re.M)
+    return pins
+
+
+def cmd_move_e(args) -> int:
+    source, out = Path(args.dir), Path(args.out)
+    pins = (source / "pins.txt").read_text()
+    genesis_time = int(re.search(r"^genesis_time=(\d+)$", pins, re.M)[1])
+    cancun, prague, osaka = args.e_epoch, args.e_epoch + 1, args.e_epoch + 2
+    genesis = json.loads((source / "genesis.json").read_text())
+    genesis["config"].update({
+        "cancunTime": epoch_time(genesis_time, cancun), "pragueTime": epoch_time(genesis_time, prague),
+        **{fork: epoch_time(genesis_time, osaka) for fork in ("osakaTime", "bpo1Time", "bpo2Time")}})
+    config_yaml = render_config_yaml((source / "config.yaml").read_text(), {
+        "DENEB_FORK_EPOCH": cancun, "ELECTRA_FORK_EPOCH": prague, "FULU_FORK_EPOCH": osaka}, osaka)
+    problems = check_forks(genesis, config_yaml, genesis_time)
+    if problems:
+        raise SystemExit("; ".join(problems))
+    files = {"genesis.json": json.dumps(genesis, indent=2) + "\n", "config.yaml": config_yaml}
+    files["pins.txt"] = moved_pins(pins, files, {"e_epoch": cancun, "prague_epoch": prague, "osaka_epoch": osaka})
+    for name, text in files.items():
+        (out / name).write_text(text)
+    return 0
+
+
 def check_e_window(genesis_time: int, e_epoch: int, last_epoch: int, start: str, end: str) -> None:
     time_e, time_last = epoch_time(genesis_time, e_epoch), epoch_time(genesis_time, last_epoch)
     lo, hi = (int(datetime.fromisoformat(x.replace("Z", "+00:00")).timestamp()) for x in (start, end))
@@ -141,8 +175,12 @@ def main() -> int:
     chk.add_argument("--genesis-json", required=True)
     chk.add_argument("--config-yaml", required=True)
     chk.add_argument("--genesis-time", type=int, required=True)
+    move = sub.add_parser("move-e")
+    for flag in ("--dir", "--out"):
+        move.add_argument(flag, required=True)
+    move.add_argument("--e-epoch", type=int, required=True)
     args = parser.parse_args()
-    commands = {"config-yaml": cmd_config_yaml, "genesis-json": cmd_genesis_json, "check-forks": cmd_check_forks}
+    commands = {"move-e": cmd_move_e, "config-yaml": cmd_config_yaml, "genesis-json": cmd_genesis_json, "check-forks": cmd_check_forks}
     return commands[args.cmd](args)
 
 
