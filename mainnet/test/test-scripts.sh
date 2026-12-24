@@ -396,7 +396,7 @@ host_env
 
 # ---- every script refuses without its required inputs --------------------------------------------
 for script in deploy-deposit init-validator-keys check-deposit-data verify-deposits freeze freeze-production \
-  readonly-node upgrade-el render-chain-config start deploy-system verify rehearsal-wipe; do
+  readonly-node backup upgrade-el render-chain-config start deploy-system verify rehearsal-wipe; do
   expect "$script refuses a bad option" 1 "usage|ERROR" "$mainnet/scripts/$script.sh" --no-such-option
 done
 
