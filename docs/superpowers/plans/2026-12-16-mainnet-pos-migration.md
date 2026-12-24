@@ -439,7 +439,10 @@ Deposit contract (before freeze, real 1912):
 
 1. The deployer account (section 2.1) deploys the canonical deposit-contract creation code from
    the consensus-specs release. Who pays: the deployer (gas only; 2,146,480 gas by
-   `eth_estimateGas` on Dec 17).
+   `eth_estimateGas` on Dec 17, sent with a fixed limit of 2,500,000). `deploy-deposit.sh --print`
+   writes the unsigned transaction and the maintainers sign it with the offline batch signer
+   (`mainnet/offline-sign/`, runbook in `mainnet/README.md`). The nonce, and the contract address that
+   follows from it, are taken from the chain at signing time.
 2. Verify with `deploy-deposit.sh --verify`: the deploy block holds a successful creation
    transaction with exactly the pinned creation code, which proves that the contract started empty;
    `keccak(eth_getCode)` equals the keccak of the runtime code in the devnet `genesis.json` alloc;
@@ -561,8 +564,10 @@ Deposits (real 1912, **Jan 3–4, after the R2 copy is taken**, before the freez
    contract.
 2. The maintainers send `deposit()` with 32 CMU per validator from `DEPOSIT_FUNDERS`, each with a
    **fixed gas limit of 200,000**, never a wallet's estimate: in Rehearsal 1, 23 of 63 deposits sent
-   with an estimate ran out of gas (highest use 84,702). The script
-   prints the calldata; the maintainers sign in their own wallets. No server key signs it.
+   with an estimate ran out of gas (highest use 84,702). One
+   account sends all 63. `check-deposit-data.sh --batch` writes them as one unsigned batch with
+   consecutive nonces; the maintainers sign it with the offline batch signer
+   (`mainnet/offline-sign/`), which sends nothing. No server key signs it.
 3. `verify-deposits.sh` (read-only) reads the `DepositEvent` logs and checks:
    - every expected pubkey appears once, with amount 32 CMU;
    - each deposit was sent by a `DEPOSIT_FUNDERS` account;
@@ -810,7 +815,7 @@ copy only, but the deployer must hold that balance on 1912 when the copy is take
 key does every other rehearsal transaction: the deposit contract on the copy in R1, the rehearsal
 deposits, and the four sender fundings. After each rehearsal the maintainers send one
 self-transaction from the deployer on real 1912, so the rehearsal transaction can never be
-replayed there. A replayed funding of a keyless sender on PoW 1912 would let anyone burn a
+replayed there. Rehearsal 2 signs with the nonce the deployer has then, so it needs its own. A replayed funding of a keyless sender on PoW 1912 would let anyone burn a
 system-contract address (section 4.5.1).
 
 Deposits: R1 and R2 build their genesis from the throwaway deposits on the copy, with the same

@@ -129,6 +129,50 @@ scenario '{"chain_id": "0x4ab9"}'
 expect "deploy-deposit --verify refuses another chain" 1 "is not chain 1912" \
   "$mainnet/scripts/deploy-deposit.sh" --verify "$DEPOSIT_CONTRACT" --block 7 --rpc "$url"
 
+# ---- unsigned batches for the offline signer ------------------------------------------------------
+print_creation() { "$mainnet/scripts/deploy-deposit.sh" --print --nonce "$1" --rpc "$url" --batch "$work/creation.batch.json"; }
+deployer=0x000000000000000000000000000000000000dead
+scenario "{\"accounts\": {\"$deployer\": {\"nonce\": \"0x1\"}}}"
+expect "deploy-deposit --print refuses a nonce that is not the chain's" 1 "next nonce of .* is 1 on the chain, not 0" print_creation 0
+expect "deploy-deposit --print writes the creation batch" 0 "nonce 1: deposit contract creation" print_creation 1
+expect "the batch has the fixed gas limit and gas price" 0 "2500000 3000000000 None" python3 -I -c \
+  'import json, sys; t = json.load(open(sys.argv[1]))["transactions"][0]; print(t["gas"], t["gasPrice"], t["to"])' "$work/creation.batch.json"
+expect "deploy-deposit --print does not overwrite a batch" 1 "exists already" print_creation 1
+scenario "{\"accounts\": {\"$deployer\": {\"nonce\": \"0x1\", \"pending_nonce\": \"0x2\"}}}"
+expect "deploy-deposit --print refuses while a transaction is pending" 1 "has pending transactions" print_creation 1
+
+fixture="$here/fixtures/lighthouse-hoodi-0x01-deposits.json"
+printf 'DEPOSIT_CONTRACT_ADDRESS=%s\nDEPOSIT_CONTRACT_BLOCK=7\n' "$DEPOSIT_CONTRACT" > "$work/batch-contract.env"
+deposit_batch() {
+  "$mainnet/scripts/check-deposit-data.sh" --dry-run "$fixture" "$fixture" "$fixture" --batch "$work/deposits.batch.json" \
+    --contract-env "$work/batch-contract.env" --nonce 0 --rpc "$url"
+}
+contract_scenario "$runtime" 0
+expect "check-deposit-data --batch --dry-run checks, writes nothing" 0 "DRY-RUN: write the unsigned deposits from nonce 0" deposit_batch
+contract_scenario 0x6080 0
+expect "check-deposit-data --batch refuses a wrong contract" 1 "not the canonical deposit contract" deposit_batch
+sed -i "s/^DEPOSIT_FUNDERS=.*/DEPOSIT_FUNDERS=\"$FUNDER $WITHDRAWAL\"/" "$work/config/deposits.env"
+expect "check-deposit-data --batch refuses two senders" 1 "DEPOSIT_FUNDERS=.*is not an EIP-55" deposit_batch
+sed -i "s/^DEPOSIT_FUNDERS=.*/DEPOSIT_FUNDERS=\"$FUNDER\"/" "$work/config/deposits.env"
+# A copy that records its state in the work dir instead of /var/lib, for a run without --dry-run.
+cp -R "$mainnet/scripts" "$mainnet/contracts" "$work/" && mkdir -p "$work/state"
+sed -i "s#^readonly MAINNET_STATE_DIR=.*#readonly MAINNET_STATE_DIR=$work/state#" "$work/scripts/lib.sh"
+real_batch() {
+  "$work/scripts/check-deposit-data.sh" "$fixture" "$fixture" "$fixture" --batch "$work/real.batch.json" \
+    --contract-env "$work/batch-contract.env" --nonce 0 --rpc "$url"
+}
+contract_scenario "$runtime" 0
+expect "check-deposit-data --batch writes the deposits of all three files" 0 "^6 unsigned transaction" real_batch
+# batch_tool : tx_batch.py for deposits, as check-deposit-data.sh calls it.
+batch_tool() {
+  python3 -I "$mainnet/scripts/py/tx_batch.py" deposits --from "$FUNDER" --nonce 5 --gas 200000 --gas-price 3000000000 \
+    --contract "$DEPOSIT_CONTRACT" --out "$work/deposits.batch.json" --done "$work/done.txt" "$fixture"
+}
+: > "$work/done.txt"
+expect "the deposit batch has one transaction per deposit" 0 "^2 unsigned transaction" batch_tool
+python3 -I -c 'import json, sys; print("0x" + json.load(open(sys.argv[1]))[0]["pubkey"])' "$fixture" > "$work/done.txt"
+expect "a pubkey that is already deposited is left out" 0 "^1 unsigned transaction" batch_tool
+
 # ---- verify-deposits.sh (production mode, --dry-run writes nothing) -----------------------------
 printf 'DEPOSIT_CONTRACT_ADDRESS=%s\nDEPOSIT_CONTRACT_BLOCK=5\n' "$DEPOSIT_CONTRACT" > "$work/contract.env"
 # deposits_scenario <sender of deposit 1> [extra deposit: yes]

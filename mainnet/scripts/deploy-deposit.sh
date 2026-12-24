@@ -6,9 +6,10 @@
 #       srv-c only: the throwaway key deploys it on the isolated copy (geth 1.10.26), then the
 #       contract is verified and its address and block go to state/deposit-contract.env.
 #       Idempotent: a recorded, verified contract is not deployed again.
-#   deploy-deposit.sh --print
-#       Production (Dec 23-31, rule R6): prints the creation data for the deployer's own wallet.
-#       No key on any server signs it.
+#   deploy-deposit.sh [--dry-run] --print --nonce <n> --rpc <1912 url> --batch <new file>
+#       Production (Dec 23-31, rule R6): writes the unsigned creation for the offline signer
+#       (offline-sign/) and prints its data hash and the contract address that follows from the
+#       nonce. <n> must be the deployer's next nonce on the chain. No key on any server signs it.
 #   deploy-deposit.sh --verify <address> --block <deploy block> --rpc <url> [--out <file>]
 #       Read-only check on 1912, at any later time and without an archive node: the deploy block
 #       holds the creation transaction with the pinned creation code, the runtime code keccak is
@@ -17,6 +18,7 @@
 #       DEPOSIT_CONTRACT_ADDRESS/BLOCK for the chain config, only while there are 0 deposits.
 set -euo pipefail
 source "$(dirname "$0")/lib.sh"
+source "$(dirname "$0")/lib-batch.sh"
 
 readonly STATE_FILE="$REHEARSAL_DIR/state/deposit-contract.env"
 readonly RECEIPT_TIMEOUT_SECONDS=3600
@@ -24,7 +26,9 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 # geth 1.10.26 mines only tips >= 1 gwei by default (--miner.gasprice).
 
-mode="" address="" block="" rpc_url="" out=""
+readonly USAGE="usage: $0 [--dry-run] --rehearsal | --print --nonce <n> --rpc <url> --batch <file> | --verify <address> --block <n> --rpc <url> [--out <file>]"
+
+mode="" address="" block="" rpc_url="" out="" nonce="" batch=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --dry-run) DRY_RUN=1; shift ;;
@@ -34,10 +38,12 @@ while [[ $# -gt 0 ]]; do
     --block) block="${2:?}"; shift 2 ;;
     --rpc) rpc_url="${2:?}"; shift 2 ;;
     --out) out="${2:?}"; shift 2 ;;
-    *) die "usage: $0 [--dry-run] --rehearsal | --print | --verify <address> --block <n> --rpc <url> [--out <file>]" ;;
+    --nonce) nonce="${2:?}"; shift 2 ;;
+    --batch) batch="${2:?}"; shift 2 ;;
+    *) die "$USAGE" ;;
   esac
 done
-[[ -n "$mode" ]] || die "usage: $0 [--dry-run] --rehearsal | --print | --verify <address> --block <n> --rpc <url>"
+[[ -n "$mode" ]] || die "$USAGE"
 
 # creation_candidates <block json> : hashes of the block's transactions that create a contract with
 # exactly the pinned creation code.
@@ -117,6 +123,15 @@ deploy_rehearsal() {
   printf 'DEPOSIT_CONTRACT_ADDRESS=%s\nDEPOSIT_CONTRACT_BLOCK=%s\n' "$address" "$block" > "$STATE_FILE"
 }
 
+print_batch() {
+  require_chain_1912 "$rpc_url"
+  require_next_nonce "$rpc_url" "$DEPLOYER_ADDRESS" "$nonce"
+  if ((DRY_RUN)); then log "DRY-RUN: write the unsigned creation with nonce $nonce to $batch"; return; fi
+  require_new_file "$batch"
+  python3 -I "$PY_DIR/tx_batch.py" deposit-contract --from "$DEPLOYER_ADDRESS" --nonce "$nonce" \
+    --gas "$DEPOSIT_CONTRACT_GAS_LIMIT" --gas-price "$BATCH_GAS_PRICE_WEI" --out "$batch" "$DEPOSIT_CONTRACT_FILE"
+}
+
 case "$mode" in
   rehearsal)
     require_root
@@ -125,15 +140,14 @@ case "$mode" in
     step deploy-deposit-contract deploy_rehearsal
     ;;
   print)
-    require_set DEPLOYER_ADDRESS
+    require_set DEPLOYER_ADDRESS nonce rpc_url batch
     require_address DEPLOYER_ADDRESS
-    printf 'Deposit contract creation (plan 4.5), from the deployer %s on chain 1912:\n' "$DEPLOYER_ADDRESS"
-    printf '  to:    (none, contract creation)\n  value: 0\n  data:  %s\n' "$(pinned "$DEPOSIT_CONTRACT_FILE" bytecode)"
-    printf 'Then: %s --verify <address> --block <block> --rpc <1912 rpc> --out <file>\n' "$0"
+    step write-creation-batch print_batch
+    log "next: sign it offline (offline-sign/), then: $0 --verify <address> --block <block> --rpc <url> --out <file>"
     ;;
   verify)
     require_set address block rpc_url
-    [[ "$(rpc "$rpc_url" eth_chainId)" == "$CHAIN_ID_1912" ]] || die "$rpc_url is not chain 1912"
+    require_chain_1912 "$rpc_url"
     step verify-deposit-contract verify_contract "$rpc_url" "$address" "$block"
     [[ -z "$out" ]] || step check-unused require_unused "$rpc_url" "$address"
     if [[ -n "$out" ]] && ((DRY_RUN)); then log "DRY-RUN: record the contract in $out"

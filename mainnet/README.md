@@ -59,7 +59,8 @@ that. The script refuses when Docker is already there from another source or at 
 | `host/rehearsal-fw.sh` | iptables/ip6tables isolation of the rehearsal user |
 | `scripts/` | the steps below; `lib.sh` is shared |
 | `test-machine/g12-nimbus.sh` | gate G12 on the test machine: the outside, keyless Nimbus |
-| `scripts/py/` | standard-library helpers (keccak, RLP, deposits, chain config, BeaconState patch, balance sample) |
+| `offline-sign/` | the maintainers' offline batch signer (Node, `ethers` 6.17.0 with its lockfile); never used on a server |
+| `scripts/py/` | standard-library helpers (keccak, RLP, deposits, unsigned batches, chain config, BeaconState patch, balance sample) |
 | `test/` | offline tests: `test_py.py` and `test-scripts.sh`, `test-g12.sh`, `test-forks.sh`, `test-rehearsal-steps.sh` (fake RPC, stub docker and iptables) |
 | `guard/` | keyless-sender guard (PR #9) |
 
@@ -95,6 +96,9 @@ After step 19 the maintainers send one self-transaction from the deployer on rea
 nonce in `state/deployer-nonce` (archived by the wipe), so the rehearsal transfer can never be
 replayed there (R5).
 
+**Rehearsal 2 needs its own self-transaction.** Its transfer is signed with the nonce the deployer has
+at that time, so the self-transaction of Rehearsal 1 does not protect against it.
+
 ### Step 3: signing the deployer transfer
 
 Step 2 ends with a `TO SIGN` line: recipient (the throwaway address), value (exactly
@@ -127,6 +131,37 @@ refuses a datadir upgraded for another `genesis.json`.
    `scripts/g12-window.sh check` on `srv-c`.
 4. `scripts/g12-window.sh close`, also when the test failed.
 
+## Real 1912: signing in an offline batch
+
+For the deposit contract (plan 4.5) and the 63 deposits (plan 4.6). The scripts and the signer send
+nothing. The private key stays on the maintainer's own machine: never type it on a server, and never
+put it in a file, an argument or an environment variable.
+
+**Take the nonce and the address from the chain when you sign.** The deposit contract's address follows
+from the deployer's nonce, and every deployer transaction raises that nonce, the self-transaction after a
+rehearsal included. Never reuse a nonce or an address from an older note or batch. The scripts
+refuse a nonce that is not the account's next one, and refuse while a transaction is pending.
+
+1. **Once, online**, on the maintainer's machine: `cd mainnet/offline-sign && npm ci --ignore-scripts`
+   (Node 20 or later).
+2. Write the batch. Both commands print each transaction with its data hash, and the batch's sha256.
+   - Deposit contract. Read the deployer's nonce first (`eth_getTransactionCount`, `latest`):
+     `scripts/deploy-deposit.sh --print --nonce <n> --rpc <url> --batch contract.batch.json`
+   - Deposits, all from the one `DEPOSIT_FUNDERS` account. It repeats every deposit check and verifies
+     the contract first, and leaves out pubkeys that are already deposited:
+     `scripts/check-deposit-data.sh <a.json> <b.json> <c.json> --batch deposits.batch.json --contract-env <file> --nonce <n> --rpc <url>`
+3. Copy the batch file to the maintainer's machine and turn its network off.
+4. `node sign-batch.mjs contract.batch.json contract.signed.json`. If the network is on, it stops and
+   names the active interfaces. Compare the sha256, the data hashes and, for the contract, the address
+   with step 2. Then enter the key (hidden) and type the confirmation. It refuses a gas price above
+   10 gwei; the scripts use 3 gwei.
+5. **Sending is a separate maintainer decision, and it cannot be undone.** Before it, check that the
+   account's nonce is still the batch's first one; if not, write and sign a new batch. Then send each
+   `raw` value of the signed file with `eth_sendRawTransaction`, in nonce order, and stop at the first
+   refusal. A signed file is as good as a payment: anyone who has it can send it. Delete it after use.
+6. Check the result: `scripts/deploy-deposit.sh --verify <address> --block <block> --rpc <url> --out <file>`
+   (take the address and block from the receipt), or `scripts/verify-deposits.sh` for the deposits.
+
 ## Tests
 
 ```sh
@@ -135,7 +170,8 @@ mainnet/test/test-scripts.sh
 mainnet/test/test-g12.sh
 mainnet/test/test-forks.sh
 mainnet/test/test-rehearsal-steps.sh
+(cd mainnet/offline-sign && npm ci --ignore-scripts) && node --test mainnet/test/test-signer.mjs
 git ls-files -z '*.sh' | xargs -0 shellcheck -x --source-path=SCRIPTDIR --severity=warning
 ```
 
-No test needs root, Docker or a network beyond 127.0.0.1. CI runs all of them.
+No test needs root, Docker or a network beyond 127.0.0.1 (`npm ci` downloads the signer's packages). CI runs all of them.

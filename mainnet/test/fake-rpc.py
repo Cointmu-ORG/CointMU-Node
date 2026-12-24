@@ -4,7 +4,7 @@
 Usage: fake-rpc.py <scenario.json> <port-file>
 The scenario is read on every request, so a test can change it between runs:
   {"chain_id": "0x778", "block_number": "0x..", "peer_count": "0x0",
-   "blocks": {"<0x number>": {block}}, "accounts": {"<address lowercase>": {"balance", "nonce", "code"}},
+   "blocks": {"<0x number>": {block}}, "accounts": {"<address lowercase>": {"balance", "nonce", "pending_nonce", "code"}},
    "calls": {"<4-byte selector>": "<result>"}, "logs": [log, ...], "txs": {"<hash>": {tx}},
    "receipts": {"<tx hash>": {receipt}},
    "txpool_pending": "0x0", "errors": {"<method>": "<message>"}, "results": {"<method>": <result>},
@@ -50,7 +50,7 @@ def answer(s: dict, method: str, params: list):
         "net_peerCount": lambda: s.get("peer_count", ZERO),
         "eth_getBlockByNumber": lambda: block_for(s, params[0]),
         "eth_getBalance": lambda: account().get("balance", ZERO),
-        "eth_getTransactionCount": lambda: account().get("nonce", ZERO),
+        "eth_getTransactionCount": lambda: account().get("pending_nonce" if params[1] == "pending" else "nonce", account().get("nonce", ZERO)),
         "eth_getCode": lambda: account().get("code", "0x"),
         "eth_call": lambda: s.get("calls", {})[params[0]["data"][:10]],
         "eth_getTransactionByHash": lambda: s.get("txs", {}).get(params[0]),
