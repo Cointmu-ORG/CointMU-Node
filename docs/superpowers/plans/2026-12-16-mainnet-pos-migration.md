@@ -359,6 +359,9 @@ in the same order: **15–60 min on `srv-a` (NVMe SSD); budget up to 3 h on `srv
 Run the upgrade on one server first (`srv-a`), compare `hash(N)`/`stateRoot(N)`, then on `srv-b`
 and `srv-c`. A server whose result differs is rebuilt from `srv-a`'s copy.
 
+Production (`upgrade-el.sh --production`) uses path A, which passed in Rehearsal 1 (G1). It copies the frozen data to
+the new stack's directory and only reads the original.
+
 History: the servers keep the full pre-merge history, so a later node (new servers, the app's full
 mode) can sync it. geth 1.17 has `--history.chain` (chain history retention); R1 checks which value
 keeps and serves every pre-merge block (gate G8).
@@ -458,6 +461,8 @@ Deposit contract (before freeze, real 1912):
 The four keyless contracts (after relaunch, private window between epoch 1 and `E`):
 
 1. The deployer sends 0.25 CMU to each of the four senders. Who pays: the deployer (1 CMU + gas).
+   `deploy-system.sh --production fund` writes the unsigned batch; the maintainers sign it offline and send it.
+   **In a rehearsal the throwaway key signs these four, never the deployer** (chain id 1912, R5).
 2. Submit the four raw transactions (copied from the EIPs, sha256 of each pinned in the script)
    to one server's local RPC, started for this step with `--rpc.allow-unprotected-txs`.
 3. Verify each: contract code keccak equals the devnet alloc code at the same address; contract
@@ -465,7 +470,7 @@ The four keyless contracts (after relaunch, private window between epoch 1 and `
    other three at `E`+1 (Prague), so the one deadline `E` covers them all.
 4. If any fails or is late: `E` is moved later in `config.yaml` and `genesis.json` on every server
    before it arrives (all nodes are the maintainers' at that point, and the app pins are not
-   released yet, R4).
+   released yet, R4). `move-e.sh` does this on one server after the other.
 
 #### 4.5.1 Keyless-sender guard, from now until the freeze (PR #9)
 
@@ -583,14 +588,17 @@ the genesis stake is the 2,016 CMU locked in the deposit contract.
 
 Start order on each server (systemd units, not PM2, for the new stack):
 
-1. Preflight (NTP, UPS/NUT gates).
-2. geth 1.17.11 on the upgraded datadir: JWT secret, P2P static peers = the other servers only,
-   engine API on localhost. Wait until head = `N`.
-3. Lighthouse beacon node: `config.yaml` + `genesis.ssz`, genesis sync (no checkpoint), peers from
-   `boot_enr.yaml`, `--prune-payloads=false`, `--supernode` and the P2P flags of section 4.7
+1. Preflight (NTP, UPS/NUT gates; `preflight.sh --pos`), the PoS P2P firewall.
+2. geth 1.17.11 on the upgraded datadir: JWT secret, engine API on localhost. Wait until head = `N`.
+3. Lighthouse beacon node: `config.yaml` + `genesis.ssz`, genesis sync (no checkpoint),
+   `--prune-payloads=false`, `--supernode` and the P2P flags of section 4.7
    item 7.
-4. Wait until every server's beacon node has 2 peers (the other two servers) and is at genesis.
-5. Lighthouse validator client last, with doppelganger protection on and a new, empty slashing DB.
+4. The other two servers become trusted peers of geth (`admin.addPeer`) and the beacon node (`add_peer`). A timer
+   repeats it every minute: boot nodes, `--trusted-peers` and discovery do not bring a pair together again after a
+   restart (measured on Lighthouse 8.3.3). Wait until both layers have both peers.
+5. Lighthouse validator client last, with doppelganger protection on and a new, empty slashing DB. The first start at
+   genesis needs both peers on the pinned genesis. Every later start needs one, or a second server's reboot
+   during an outage would keep finality stopped (42 of 63 needed).
 
 Across servers: all EL + beacon nodes run before `genesis_time`; validator clients start before
 it. Slashing protection:
@@ -653,8 +661,8 @@ Required on `srv-a`, `srv-b` and `srv-c` (section 4.6.1):
 3. **Payload history on the beacon:** Lighthouse `--prune-payloads=false` on every server.
 4. **NTP** synchronized on every host: preflight gate plus an alert.
 5. **Restart after boot** via a boot unit that, like `devnet/host/nimbus-boot.sh`, starts the
-   validator client unless its last exit was Lighthouse's doppelganger exit (code checked in R1) or
-   a hold file exists.
+   validator client unless a hold exists. Lighthouse exits with code 1 for a doppelganger and for other failures
+   alike, so **every** exit 1 holds it until a maintainer releases it (`host/pos-vc.sh`).
 6. **Alerts** to the Discord telemetry, every 5 minutes, like `devnet/host/devnet-alert.sh`:
    - EL head unchanged for 5 minutes;
    - finality lag > 2 epochs (the margin is thin);
@@ -662,7 +670,8 @@ Required on `srv-a`, `srv-b` and `srv-c` (section 4.6.1):
    - any EL, beacon or validator process exited;
    - NTP not synchronized;
    - EL peers < 2;
-   - free disk < 10 %.
+   - free disk < 10 %;
+   - the disk stalls: everything on the server waited for it more than half of the last 5 minutes.
 
    Until the freeze, the keyless-sender guard (4.5.1) runs as well.
 7. **Serving new full nodes from the app.** Each server's Lighthouse beacon node:
@@ -854,7 +863,27 @@ R2 also dry-runs freeze steps 3–5 (section 4.2) on `srv-a`, `srv-b` and `srv-c
 - list each geth process's peers and mark every peer that is not a server process;
 - read the etherbases of the last blocks and report any from a non-server etherbase.
 
-Nothing is applied on the production servers. The outside peers and blocks found go into the
+**What Rehearsal 2 must confirm about the PoS stack** (PR 4), on `srv-c` with the rehearsal handed to the production units
+(`host/pos-units.sh --rehearsal adopt`):
+
+- `bn`, `bn-b` and the two geths find each other again within 2 minutes after a restart of either side and of both.
+- After a reboot of the guest, everything starts in order and the firewall is on first. The reboot also stops the
+  production node of `srv-c` for a short time, so it needs its own approval.
+- The validator client stays down after a real doppelganger exit, and starts again after a clean stop, a kill and a reboot.
+  With one pair down, the other still starts its validator client.
+- The four fundings go through the offline batch with the throwaway key.
+- `move-e.sh --rehearsal` moves `E` on the running chain, and Cancun, Prague and Osaka then come at the new epochs.
+- Each alert fires once and clears once. The disk-stall limit fits `srv-c`'s shared disk, over a run through
+  07:00-08:15 WIB.
+- `p2p-fw.sh --pos` works with the real users, and `remove` opens the ports.
+- G9 back to slot 0, G11 with the memory use while there is no finality, and G12 at least 14 hours after genesis. All 63 deposits
+  go through in one pass. The peak memory of one server's stack is known (Rehearsal 1: 4.03 GiB).
+
+It cannot confirm three servers over the real network, or Docker on `srv-b`. Those are first seen in the private window,
+so `preflight.sh --pos` runs on `srv-b` before the freeze as well: it reports the old geth and the missing firewall then,
+but its Docker, container and memory checks must pass.
+
+Nothing is applied on the production servers by the freeze dry run. The outside peers and blocks found go into the
 go/no-go. On the rehearsal copy, which never peers, step 3 is applied for real and the check of
 step 5 must pass.
 
@@ -944,6 +973,11 @@ Still open:
   (`freeze.sh --production`, `host/p2p-fw.sh`). Open: their read-only dry run on the production
   servers, before R2.
 
+- **O6** After the relaunch geth still runs with `--nodiscover`: outside nodes reach it through its published
+  enode. Turning discovery on is a decision for the relaunch.
+- **O7** Docker on `srv-b` (LXC): its installation, its access to Docker's servers and its 8 GiB of memory, before the
+  freeze.
+
 ## 8. Script layout (written Dec 19–21)
 
 ```
@@ -967,11 +1001,12 @@ mainnet/
   scripts/check-deposit-data.sh  4.6 (before any deposit)
   scripts/verify-deposits.sh     4.6 (read-only)
   scripts/render-chain-config.sh 4.4
-  scripts/start.sh               4.6 order
+  scripts/start.sh               4.6 order (start-production.sh)
+  scripts/move-e.sh              4.5 step 4
   scripts/verify.sh              4.9
   scripts/check-services.sh      4.8
   scripts/rollback.sh            4.10
   scripts/rehearsal-setup.sh     5 (isolation, copy, throwaway key)
   scripts/rehearsal-wipe.sh      5 (wipe after each rehearsal, --verify)
-  host/                          systemd units, boot unit, alert cron, firewall
+  host/pos-*.sh, host/units/     4.6, 4.7: systemd units, trusted peers, validator client hold, alerts
 ```
