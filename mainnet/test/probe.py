@@ -40,7 +40,10 @@ def serve(address: str, ports: list) -> None:
                 except OSError:
                     pass  # the firewall under test drops the answer: the probe then times out
             else:
-                data = key.fileobj.recv(64)
+                try:
+                    data = key.fileobj.recv(64)
+                except ConnectionError:
+                    data = b""  # a connection that the firewall cut is reset once it is open again
                 if data:
                     key.fileobj.send(data)
                 else:
