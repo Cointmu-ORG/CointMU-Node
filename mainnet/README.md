@@ -2,8 +2,8 @@
 
 The plan is [`docs/superpowers/plans/2026-12-16-mainnet-pos-migration.md`](../docs/superpowers/plans/2026-12-16-mainnet-pos-migration.md)
 (revision 4: 63 validators, 21 on each of `srv-a`, `srv-b`, `srv-c`). This directory holds the
-scripts for the rehearsals on `srv-c` and for the production freeze. The other production modes (the
-PoS stack, rollback) come later; where a script already has one, it says so in its header.
+scripts for the rehearsals on `srv-c`, the production freeze and the production PoS stack. Rollback and the
+service checks come later.
 
 ## Rules every script follows
 
@@ -23,7 +23,7 @@ PoS stack, rollback) come later; where a script already has one, it says so in i
   - a `static-nodes.json` or `trusted-nodes.json` is in a rehearsal datadir;
   - a rehearsal container has bootnode or static-peer flags, or a beacon boot node that is not a
     127.0.0.1 multiaddr (ENRs are refused);
-  - a rehearsal execution node has any peer;
+  - a rehearsal execution node has a peer that is not on loopback;
   - a rehearsal beacon node has a peer other than the other rehearsal beacon node on loopback;
   - the G12 window is open (only `g12-window.sh` and the wipe run then).
 - Tracked files hold no internal addresses. Host-only values go in `config/host.env` and
@@ -52,18 +52,21 @@ that. The script refuses when Docker is already there from another source or at 
 | `config/rehearsal.env` | the rehearsal user, dirs and loopback ports |
 | `config/fork-schedule.env` | slot time, fork epochs, rehearsal fork versions; production fork versions, fixed on Dec 23 (R19) |
 | `config/images.env` | pinned images (digests) |
+| `config/pos.env` | the production PoS stack: directory, users, ports |
 | `config/docker.env` | pinned Docker Engine version and Docker's apt key |
 | `config/requirements-bls.txt` | hash-pinned `py_ecc` for the BLS check of deposit data |
 | `contracts/` | the canonical deposit contract and the four EIP system-contract deploy transactions, with hashes |
 | `host/install-docker.sh` | the Docker host prerequisite |
 | `host/rehearsal-fw.sh` | iptables/ip6tables isolation of the rehearsal user |
 | `host/p2p-fw.sh` | nftables: P2P only between the three servers, from the freeze to the relaunch |
+| `host/pos-units.sh`, `host/units/` | the systemd units of the PoS stack, and handing a rehearsal to them |
+| `host/pos-run.sh`, `host/pos-peers.sh`, `host/pos-vc.sh`, `host/pos-alert.sh` | what the units and the cron run: one container, the trusted peers, the validator client's hold and slashing DB copies, the alerts |
 | `host/gateway.sh` | nginx :8585 during the freeze: migration error, read-only node, original |
 | `scripts/` | the steps below; `lib.sh` is shared |
 | `test-machine/g12-nimbus.sh` | gate G12 on the test machine: the outside, keyless Nimbus |
 | `offline-sign/` | the maintainers' offline batch signer (Node, `ethers` 6.17.0 with its lockfile); never used on a server |
 | `scripts/py/` | standard-library helpers (keccak, RLP, deposits, unsigned batches, chain config, BeaconState patch, balance sample) |
-| `test/` | offline tests: `test_py.py` and `test-scripts.sh`, `test-g12.sh`, `test-forks.sh`, `test-rehearsal-steps.sh`, `test-freeze.sh` (fake RPC, stub docker and iptables); `test-p2p-fw.sh` (real nft in its own network namespace) |
+| `test/` | offline tests: `test_py.py` and `test-scripts.sh`, `test-g12.sh`, `test-forks.sh`, `test-rehearsal-steps.sh`, `test-freeze.sh`, `test-pos.sh` (fake RPC, stub docker and iptables); `test-pos-real.sh` (real geth 1.17.11 and Lighthouse); `test-p2p-fw.sh` (real nft in its own network namespace) |
 | `guard/` | keyless-sender guard (PR #9) |
 
 ## Rehearsal 1 runbook (srv-c, Dec 23 UTC)
@@ -86,8 +89,8 @@ those of plan section 5.
 | 10 | `scripts/render-chain-config.sh --rehearsal` | 4.4, 4.6 | G3 |
 | 11 | `scripts/upgrade-el.sh --rehearsal --path direct` | 4.3 | G1, G4, G8 |
 | 12 | `scripts/upgrade-el.sh --rehearsal --path import` | 4.3 | G2 |
-| 13 | `scripts/start.sh --rehearsal`: two pairs (el117 + bn, el117-b + bn-b) on the two upgraded datadirs; the beacon nodes peer with each other on loopback only | 4.6 | G3, G5 |
-| 14 | `scripts/deploy-system.sh --rehearsal` (after epoch 1, before `E`, the first of the three forks) | 4.5 | G5 |
+| 13 | `scripts/start.sh --rehearsal`: two pairs (el117 + bn, el117-b + bn-b) on the two upgraded datadirs; each pair's geth and beacon node peer with the other pair on loopback only | 4.6 | G3, G5 |
+| 14 | `scripts/deploy-system.sh --rehearsal fund --batch FILE`, sign with the throwaway key and send (below), then `... deploy` (after epoch 1, before `E`, the first of the three forks) | 4.5 | G5 |
 | 15 | `scripts/verify.sh --rehearsal`, again with `--after-e` once epoch `E`+2 (Osaka) has started: it checks Cancun, Prague and Osaka each at its own epoch | 4.9 | G5 |
 | 16 | `scripts/rehearsal-margin.sh` | 4.6.1 | G11 |
 | 17 | `scripts/g12-window.sh open`, `test-machine/g12-nimbus.sh` on the test machine, `scripts/g12-window.sh close` (below) | 4.7 | G12 |
@@ -108,6 +111,24 @@ Step 2 ends with a `TO SIGN` line: recipient (the throwaway address), value (exa
 1912. The maintainers sign exactly that in their own wallet, **without broadcasting it**, with gas
 limit 21000 and a legacy gas price of 3 gwei, and give only the raw signed transaction (`0x…`).
 A wallet that can only "send" must not be used: it would send to real 1912.
+
+### Step 14: who signs the four fundings
+
+**The throwaway key, never the deployer.** The rehearsal chain has id 1912 too, so a transaction that the deployer
+signs for it is also valid on real 1912. The script refuses when the throwaway address is the deployer's. The deployer signs
+exactly one transaction per rehearsal, the transfer of step 3, and the self-transaction after step 19 consumes its nonce. That
+also makes the throwaway key's own transactions worthless on real 1912, because its address stays empty there:
+**never send anything to the throwaway address on real 1912.**
+
+The batch goes through the offline signer, as in production. The throwaway key for its prompt comes from
+`cast wallet private-key --mnemonic <secrets dir>/throwaway-mnemonic.txt --mnemonic-index 0`, run by a maintainer. Send the four `raw`
+values only to the rehearsal's own geth: `http://127.0.0.1:<R_EL117_HTTP_PORT>` on `srv-c`.
+
+### Rehearsal 2: the production units
+
+After step 13, `host/pos-units.sh --rehearsal adopt` hands the containers to the production units (instances `r-a`, `r-b`,
+`r-c`), and `host/pos-units.sh alert r-a` turns the alert on. What Rehearsal 2 must confirm is in plan section 5.
+`rehearsal-wipe.sh` removes the units again.
 
 ### Running steps 10 to 17 again
 
@@ -193,7 +214,7 @@ keeps the new chain private. While it is on, the geth user can reach only loopba
 1. Epoch `E`+2 is verified and the maintainers have decided to relaunch (the point of no return).
 2. Check on every server that no PoW geth runs and that PM2 would start none (`pm2 ls`: `stopped`).
    Otherwise outside 1.x nodes would connect to it and mine a second chain on top of `N`.
-3. `host/p2p-fw.sh remove` on `srv-a`, `srv-b` and `srv-c`, **before** the new bootnodes and pins are
+3. `host/p2p-fw.sh remove` and `host/p2p-fw.sh --pos remove` on `srv-a`, `srv-b` and `srv-c`, **before** the new bootnodes and pins are
    published. Outside peers get no answer until this is done.
 4. From outside, check that the new P2P port of each server answers.
 5. `host/gateway.sh` and RPC writes go to the new nodes (their own runbook), then
@@ -205,8 +226,83 @@ blocks on top of `N`.
 Do not restart or reload `nftables.service` while the firewall is on: that empties every table. If it
 happened, run `host/p2p-fw.sh apply` again; `check` finds it.
 
-The firewall covers the old geth's user and P2P ports. The PoS containers run as other users and ports;
-their own isolation in the private window comes with the PoS stack.
+The firewall covers the old geth's user and P2P ports. The PoS containers run as other users and ports and have
+their own table, `host/p2p-fw.sh --pos`, which `start.sh --production nodes` applies.
+
+## PoS stack runbook (after the freeze, all three servers)
+
+Plan sections 4.3 to 4.7 and 4.9. Run as root. **All three servers finish a step before any server starts
+the next one**, as in the freeze. Each command takes `--dry-run`. No date is in the scripts.
+
+**Before the first step**
+
+- Docker runs on every server (`host/install-docker.sh --check`). `scripts/preflight.sh --pos` starts a real container
+  from the pinned images. This matters on `srv-b`, an LXC container: some versions of the container runtime
+  cannot start anything there. `srv-b` also needs its 8 GiB of memory (D16), and a way to reach Docker's apt
+  repository and registry.
+- `config/deposits.env` holds `WITHDRAWAL_ADDRESS`, and `/var/lib/cointmu-mainnet-secrets/keys` holds this server's 21 keys.
+- For messages in Discord, put the webhook URL in `/var/lib/cointmu-mainnet-secrets/alert-webhook-url` (mode 600). Without it the
+  alerts go to syslog only (tag `cointmu-alert`).
+
+| # | Where | Command | Result |
+|---|---|---|---|
+| 1 | one server, then copy | `scripts/render-chain-config.sh --state-dir <dir> --rpc <url at N> --genesis-time <unix> --e-epoch <E>` | `mainnet/chain-config`, the same files on all three servers. **Compare `pins.txt`** |
+| 2 | `srv-a`, then `srv-b`, `srv-c` | `scripts/upgrade-el.sh --production --backup <dir>` | geth 1.17.11 on a copy of the frozen data: `N`, its hash, its state root and the balances are right. The frozen data are only read |
+| 3 | all | `scripts/start.sh --production nodes` | firewall and units on; geth at `N`, the beacon node on the pinned genesis; `pos-identity-<server>.json` in `/var/lib/cointmu-mainnet` |
+| 4 | all | Copy the identity files between the servers, then `scripts/start.sh --production peers <file> <file>` | each server has both others as peers, in geth and in the beacon node |
+| 5 | all, before genesis | `scripts/start.sh --production validators` | the validator client waits for its start conditions, then for the doppelganger check. The alert is on |
+| 6 | all, after genesis | `scripts/verify.sh --production` | finality, balances, supply, peers. **Compare the finalized root** |
+| 7 | one server, after epoch 1 | `scripts/deploy-system.sh --production fund --batch <file> --nonce <the deployer's next>` | an unsigned batch of four transfers of 0.25 CMU. The maintainers sign it offline and send it (below, steps 3 to 5 of the signing section) |
+| 8 | the same server | `scripts/deploy-system.sh --production deploy` | the four system contracts are there and verified. `E` may stand |
+| 9 | all, after `E`+2 | `scripts/verify.sh --production --after-e` | Cancun, Prague and Osaka on both layers |
+
+If genesis or `E` must change **before** step 5, render again with `--force` and repeat steps 2 to 4. After step 5
+only `scripts/move-e.sh` changes the chain config.
+
+### Peers
+
+A Lighthouse beacon node dials its boot nodes only once, when it starts, and geth forgets added peers when it
+stops. In Rehearsal 1 a pair therefore stayed apart after a restart. The timer `cointmu-peers@mainnet` now names the
+other two servers to both programs every minute. The programs redial them by themselves after that, about every
+30 seconds. `host/pos-peers.sh mainnet` does the same by hand.
+
+### When the validator client starts, and when it does not
+
+The unit starts it only when the beacon node is on the pinned genesis, does not sync, and has trusted peers on the
+same chain: **both** for the first start at genesis, **one** for every later start. With one server down and another
+rebooting, 42 of 63 validators are needed, so waiting for both would keep finality stopped. Every start has
+doppelganger protection and uses the existing slashing DB.
+
+It stays down (**held**) after every exit with code 1, after a detected doppelganger, after `pos-vc.sh mainnet hold <reason>`,
+and when it has never started although genesis is past. Reboots and the timer do not lift a hold. The alert reports it.
+
+1. `host/pos-vc.sh mainnet status` says why. Read `docker logs cmu-pos-vc`.
+2. After a doppelganger: find the other client with these keys, and stop it for good, before anything else.
+3. Only when the keys run nowhere else: `host/pos-vc.sh mainnet release <reason>`, then
+   `systemctl start cointmu-vc@mainnet`.
+
+**The slashing DB is never deleted, replaced or started empty.** `allow-init` is only for keys that have never signed.
+
+- Moving keys to another machine: stop the client, `pos-vc.sh mainnet hold <reason>`, export the EIP-3076 file, import it on the
+  target, delete the keys on the source, then start the target.
+- The daily copies (14 are kept) are old as soon as the client signs again. After a lost disk they are the last
+  resort. Restore one only by the maintainers' decision, when the old client can never run again, and after the chain has
+  finalized an epoch later than the last one in which the old client ran.
+
+### After more than 13 hours without a new block
+
+Lighthouse refuses to start when its head is older than 256 epochs (13 h 39 min). This affects a server that was down that
+long, and all servers after such a stop of the chain. First compare its last finalized root with the other servers. Then
+`touch /var/lib/cointmu-pos/state/ignore-ws-check`, restart `cointmu-bn@mainnet`, and delete the file once the node has synced.
+
+### Moving `E` later
+
+When the four system contracts are not verified in time, `E` must move: without them every Prague block is
+invalid. On one server after the other, each at least 2 hours before the old `E`:
+`scripts/move-e.sh --production --e <epoch>`, then `scripts/verify.sh --production` until finality is back, then the next
+server. **All three need the same epoch and the same printed sha256 before the old `E`.** The server's validators attest again
+about 3 epochs after the restart. Until then the other two are exactly 2/3. If the script fails half way, repair the cause and
+run the same command again: it goes on with the unfinished move, without the finality check. Update the tracked `mainnet/chain-config` afterwards.
 
 ## Real 1912: signing in an offline batch
 
@@ -248,6 +344,8 @@ mainnet/test/test-g12.sh
 mainnet/test/test-forks.sh
 mainnet/test/test-rehearsal-steps.sh
 mainnet/test/test-freeze.sh
+mainnet/test/test-pos.sh
+GETH117=/path/to/geth-1.17.11 LIGHTHOUSE=/path/to/lighthouse mainnet/test/test-pos-real.sh   # peers after restarts, for real
 sudo unshare -n mainnet/test/test-p2p-fw.sh
 sudo env GETH110=/path/to/geth-1.10.26 mainnet/test/test-freeze.sh   # backup, restore and read-only for real
 (cd mainnet/offline-sign && npm ci --ignore-scripts) && node --test mainnet/test/test-signer.mjs

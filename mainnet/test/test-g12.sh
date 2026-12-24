@@ -266,7 +266,7 @@ dry "render the rehearsal chain config" render-chain-config.sh --rehearsal
 dry "DRY-RUN: docker run -d --name cmu-r1-el117-check" upgrade-el.sh --rehearsal --path direct
 mainnet="$patched" dry "device-write-iops=/dev/null:100 .*import --datadir" upgrade-el.sh --rehearsal --path import
 dry "DRY-RUN: docker run -d --name cmu-r1-vc-c " start.sh --rehearsal
-dry "fund 4 keyless senders" deploy-system.sh --rehearsal
+dry "fund 4 keyless senders" deploy-system.sh --rehearsal deploy
 dry "read finality" verify.sh --rehearsal
 dry "forks at E, E\+1, E\+2" verify.sh --rehearsal --after-e
 dry "disable one key" rehearsal-margin.sh

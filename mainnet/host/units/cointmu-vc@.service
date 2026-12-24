@@ -1,0 +1,20 @@
+# Lighthouse validator client of the PoS stack (host/pos-run.sh, scripts/lib-vc.sh). Installed by
+# host/pos-units.sh. The only thing that starts these keys (rule R12).
+# Exit 1 is a doppelganger or another failure of the client, 78 a hold: never retried here. A kill
+# or a failure to start at all is retried.
+[Unit]
+Description=CointMU 1912 PoS: validator client (%i)
+Requires=docker.service
+After=docker.service cointmu-bn@%i.service
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=@MAINNET_DIR@/host/pos-run.sh %i vc
+ExecStop=@MAINNET_DIR@/host/pos-run.sh %i vc --stop
+Restart=on-failure
+RestartPreventExitStatus=1 78
+RestartSec=10
+TimeoutStopSec=90
+
+[Install]
+WantedBy=multi-user.target

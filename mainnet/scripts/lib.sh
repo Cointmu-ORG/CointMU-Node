@@ -227,7 +227,7 @@ throwaway_address() {
 # require_rehearsal_host : the rehearsal-only refusal (plan section 5). Refuses unless this host is
 # srv-c by label, host name and machine id; when a bootnode runs here; when a rehearsal container
 # is configured with a bootnode, a static peer or a boot node off loopback; when a rehearsal
-# execution node has any peer; and when a rehearsal beacon node has a peer other than the other
+# execution node has a peer (the two PoS nodes: one off loopback); and when a rehearsal beacon node has a peer other than the other
 # rehearsal beacon node on loopback.
 require_rehearsal_host() {
   require_rehearsal_identity
@@ -259,8 +259,8 @@ check_rehearsal_containers() {
   done < <(docker ps --format '{{.Names}}' --filter "name=^$R_CONTAINER_PREFIX")
   check_no_peers el110 "$R_EL110_HTTP_PORT"
   check_no_peers ro "$R_RO_HTTP_PORT"
-  check_no_peers el117 "$R_EL117_HTTP_PORT"
-  check_no_peers el117-b "$R_EL117B_HTTP_PORT"
+  check_loopback_peers el117 "$R_EL117_HTTP_PORT"
+  check_loopback_peers el117-b "$R_EL117B_HTTP_PORT"
   check_bn_peers
 }
 
@@ -319,6 +319,20 @@ check_no_peers() {
   local count
   count="$(rpc "$(r_url "$2")" net_peerCount)" || die "rehearsal node $1 does not answer net_peerCount"
   [[ "$count" == 0x0 ]] || die "rehearsal node $1 has $((count)) peer(s): it must never peer on 1912"
+}
+
+# check_loopback_peers <container suffix> <http port> : the two PoS geth nodes may peer with each other
+# (host/pos-peers.sh), so every peer must be on 127.0.0.1.
+check_loopback_peers() {
+  local addresses address
+  r_running "$1" || return 0
+  [[ "$(rpc "$(r_url "$2")" net_peerCount)" != 0x0 ]] || return 0
+  addresses="$(geth_attach "$R_CONTAINER_PREFIX$1" 'admin.peers.map(function(p){return p.network.remoteAddress}).join(" ")' | tr -d '"')" ||
+    die "rehearsal node $1 does not list its peers"
+  [[ -n "$addresses" ]] || die "rehearsal node $1 has a peer that it does not name"
+  for address in $addresses; do
+    [[ "$address" == 127.0.0.1:* ]] || die "rehearsal node $1 has a peer at $address: it must never peer on 1912"
+  done
 }
 
 # ---- deposit contract (plan 4.5) ---------------------------------------------------------------
@@ -408,11 +422,11 @@ fetch_deposit_logs() {
   done
 }
 
-# pin <key> : a value render-chain-config.sh wrote to the rehearsal's pins.txt.
+# pin <key> : a value render-chain-config.sh wrote to pins.txt: the rehearsal's, or PINS_FILE.
 pin() {
-  local value
-  value="$(sed -n "s/^$1=//p" "$REHEARSAL_DIR/chain-config/pins.txt")"
-  [[ -n "$value" ]] || die "no $1 in the rehearsal's pins.txt: render the chain config again"
+  local value file="${PINS_FILE:-$REHEARSAL_DIR/chain-config/pins.txt}"
+  value="$(sed -n "s/^$1=//p" "$file")"
+  [[ -n "$value" ]] || die "no $1 in $file: render the chain config again"
   echo "$value"
 }
 

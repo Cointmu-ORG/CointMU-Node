@@ -1,33 +1,38 @@
 #!/usr/bin/env bash
 # Preflight on one server, every run (migration plan 4.1). Read-only: changes nothing, so
 # --dry-run is the same as a normal run. Exit 1 when any check FAILs.
-#   preflight.sh [--dry-run] [--rehearsal] [--after-freeze] [--after-genesis]
+#   preflight.sh [--dry-run] [--rehearsal] [--after-freeze] [--pos] [--after-genesis]
 #     --rehearsal      srv-c rehearsal host: the rehearsal guard, its disk factor, the pinned images
 #                      and its firewall (once rehearsal-setup.sh applied it)
 #     --after-freeze   the P2P firewall must be on; the keyless-sender guard no longer runs (plan 4.2)
+#     --pos            before the PoS stack starts on a frozen server: Docker, images, memory, free ports,
+#                      no old geth. The checks of the old node and the tools of the freeze are past
 #     --after-genesis  the alert cron must be installed and fresh (plan 4.7)
 set -euo pipefail
 source "$(dirname "$0")/lib.sh"
+source "$(dirname "$0")/lib-ntp.sh"
 
 readonly GETH110_VERSION=1.10.26-stable
-readonly MAX_NTP_OFFSET_S=0.1
 readonly MAX_HOST_NTP_AGE_S=86400
 # Rehearsal 1 (Dec 22) is the only run allowed without a UPS reading (plan 4.1): UPS_OVERRIDE is
 # refused after this UTC day, so Rehearsal 2 and the migration cannot use it.
 readonly UPS_OVERRIDE_LAST_DAY=2026-12-23
 readonly PROD_DISK_FACTOR=2.5
+# srv-b had 6 GiB (plan D16); the kernel shows a little less than the configured 8 GiB.
+readonly MIN_POS_MEMORY_KIB=$((7 * 1024 * 1024 + 768 * 1024))
 readonly ALERT_CRON=/etc/cron.d/cointmu-mainnet-alert
 readonly ALERT_STATE_DIR=/var/lib/cointmu-mainnet-alert
 readonly ALERT_MAX_AGE_MIN=10
 
-rehearsal=0 after_freeze=0 after_genesis=0 fails=0
+rehearsal=0 after_freeze=0 pos=0 after_genesis=0 fails=0
 for arg in "$@"; do
   case "$arg" in
     --dry-run) DRY_RUN=1 ;;
     --rehearsal) rehearsal=1 ;;
     --after-freeze) after_freeze=1 ;;
+    --pos) pos=1 after_freeze=1 ;;
     --after-genesis) after_genesis=1 ;;
-    *) die "usage: $0 [--dry-run] [--rehearsal] [--after-freeze] [--after-genesis]" ;;
+    *) die "usage: $0 [--dry-run] [--rehearsal] [--after-freeze] [--pos] [--after-genesis]" ;;
   esac
 done
 require_set PROD_USER PROD_PATH PROD_DIR PROD_NODE_APP PROD_NODE_DATADIR PROD_GETH_BIN
@@ -36,21 +41,6 @@ require_set PROD_USER PROD_PATH PROD_DIR PROD_NODE_APP PROD_NODE_DATADIR PROD_GE
 ok() { log "OK   $*"; }
 fail() { log "FAIL $*"; fails=$((fails + 1)); }
 warn() { log "WARN $*"; }
-
-# The offset in seconds from chronyc, else from timesyncd; empty when neither answers (an LXC).
-ntp_offset_s() {
-  local offset=""
-  command -v chronyc > /dev/null && offset="$(chronyc -c tracking 2> /dev/null | cut -d, -f5 || true)"
-  [[ -n "$offset" ]] || offset="$(timedatectl timesync-status 2> /dev/null |
-    sed -n 's/^ *Offset: *\([-+0-9.]*\)\(us\|ms\|s\)$/\1 \2/p' |
-    awk '{ f = ($2 == "us") ? 1e-6 : ($2 == "ms") ? 1e-3 : 1; print $1 * f }' || true)"
-  printf '%s' "$offset"
-}
-
-offset_within_limit() {
-  [[ "$1" =~ ^[-+]?[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?$ ]] &&
-    awk -v o="$1" -v m="$MAX_NTP_OFFSET_S" 'BEGIN { exit !(o < m && -o < m) }'
-}
 
 # A container runs on the Proxmox host's clock and usually cannot read an offset. HOST_NTP in
 # host.env carries the host's state, "yes <offset_s> <UTC time read>", read there by a maintainer
@@ -169,6 +159,27 @@ check_tools() {
   done
 }
 
+check_pos_host() {
+  local port memory_kib listeners
+  # shellcheck source=../config/pos.env
+  source "$CONFIG_DIR/pos.env"
+  if "$MAINNET_DIR/host/install-docker.sh" --check > /dev/null 2>&1; then ok "Docker at the pinned version"
+  else fail "Docker is missing or not as pinned: host/install-docker.sh --check"; fi
+  # Docker in a Proxmox container (srv-b) can be installed and still refuse to start any container.
+  if docker run --rm --network host "$GETH_IMAGE" version > /dev/null 2>&1; then ok "a pinned container runs"
+  else fail "docker cannot run the pinned geth image (pull it first; on srv-b see mainnet/README.md)"; fi
+  if docker image inspect "$LIGHTHOUSE_IMAGE" > /dev/null 2>&1; then ok "Lighthouse image present"; else fail "docker pull $LIGHTHOUSE_IMAGE first"; fi
+  ! pgrep -u "$PROD_USER" -x geth > /dev/null && ok "no old geth runs" || fail "the old geth runs"
+  memory_kib="$(sed -n 's/^MemTotal: *\([0-9]*\) kB$/\1/p' /proc/meminfo)"
+  ((memory_kib >= MIN_POS_MEMORY_KIB)) && ok "memory $((memory_kib / 1024)) MiB" || fail "memory $((memory_kib / 1024)) MiB, need 8 GiB"
+  # On a repeated run the stack itself holds its ports.
+  systemctl is-active --quiet cointmu-geth@mainnet.service && return
+  listeners="$(ss -Hltnu | awk '{ print $5 }')"
+  for port in "$POS_GETH_HTTP_PORT" "$POS_GETH_AUTH_PORT" "$POS_GETH_P2P_PORT" "$POS_BN_HTTP_PORT" "$POS_BN_P2P_PORT" "$POS_VC_HTTP_PORT"; do
+    ! grep -qE ":$port\$" <<< "$listeners" || fail "port $port is taken (config/pos.env)"
+  done
+}
+
 check_guard() {
   [[ -n "${GUARD_ENV:-}" ]] || { fail "GUARD_ENV not set in host.env: the keyless guard must report OK until the freeze"; return; }
   if GUARD_ENV="$GUARD_ENV" "$MAINNET_DIR/guard/guard-keyless.sh" --no-post > /dev/null 2>&1; then
@@ -181,11 +192,12 @@ check_guard() {
 log "preflight on $SERVER_LABEL$( ((rehearsal)) && echo ' (rehearsal)')"
 check_ntp
 check_disk
-check_geth
+((pos)) || check_geth
 check_ups
 check_firewall
 ((rehearsal)) && check_images
-((rehearsal)) || check_tools
+((rehearsal || pos)) || check_tools
+((!pos)) || check_pos_host
 ((after_freeze)) || check_guard
 ((after_genesis)) && check_alert_cron
 ((fails == 0)) || die "preflight: $fails check(s) FAILED"

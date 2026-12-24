@@ -6,23 +6,32 @@
 #   pair 2: el117-b on the other upgraded datadir (direct or import), or a copy of pair 1's taken
 #           before its first start + bn-b, which dials bn's loopback multiaddr
 # Order:
-#   1. both geth 1.17.11 nodes: JWT secret, engine API on loopback, no peers; wait for head = N
+#   1. both geth 1.17.11 nodes: JWT secret, engine API on loopback, no peer but each other; wait for head = N
 #   2. bn: config.yaml + genesis.ssz, --prune-payloads=false, discovery off, listens on 127.0.0.1
 #   3. G3: Lighthouse's own view of genesis.ssz = genesis time, hash(N), 63 validators, the
 #      contract's deposit count; records genesis_validators_root in pins.txt
 #   4. bn-b with bn as its only boot node (loopback multiaddr) and trusted peer; same genesis
-#   5. the two beacon nodes peered: each has exactly the other as its peer
+#   5. the two pairs know each other as trusted peers (host/pos-peers.sh, as in production), and each
+#      beacon node has exactly the other as its peer
 #   6. three validator clients (sets a, b, c, 21 keys each), doppelganger protection on, new empty
 #      slashing DBs, each started only here (rule R12); a and c use bn first, b uses bn-b first
 # All before genesis_time. Then it waits for the first PoS block N+1 (G5).
 #   start.sh [--dry-run] --rehearsal
+#   start.sh [--dry-run] --production nodes|peers|validators ...     (start-production.sh)
 # For the keyless system-contract transactions (deploy-system.sh) the rehearsal geth nodes run
 # with --rpc.allow-unprotected-txs from the start: they are loopback-only and never peer.
 # Production starts it with that flag only for that step (plan 4.5).
 # Idempotent: a running container is left alone (its config is still checked by the guard).
 set -euo pipefail
+if [[ " $* " == *" --production "* ]]; then
+  args=()
+  for arg in "$@"; do [[ "$arg" == --production ]] || args+=("$arg"); done
+  exec "$(dirname "$0")/start-production.sh" "${args[@]}"
+fi
 source "$(dirname "$0")/lib.sh"
 source "$(dirname "$0")/lib-beacon.sh"
+source "$(dirname "$0")/lib-pos.sh"
+source "$(dirname "$0")/lib-genesis.sh"
 
 readonly STATE_DIR="$REHEARSAL_DIR/state"
 readonly EL_STOP_TIMEOUT_SECONDS=300
@@ -35,7 +44,7 @@ for arg in "$@"; do
     *) die "usage: $0 [--dry-run] --rehearsal" ;;
   esac
 done
-((${rehearsal:-0})) || die "production start (systemd units, three servers) is not in this script yet; use --rehearsal"
+((${rehearsal:-0})) || die "usage: $0 [--dry-run] --rehearsal | --production nodes|peers|validators"
 require_root
 require_rehearsal_host
 start_run_log "$REHEARSAL_LOG_DIR"
@@ -90,7 +99,7 @@ start_el() {
   r_container "$name" "$GETH_IMAGE" --stop-timeout "$EL_STOP_TIMEOUT_SECONDS" -v "$dir:/data" \
     -v "$REHEARSAL_SECRETS_DIR/jwt.hex:/secrets/jwt.hex:ro" -- \
     --datadir /data --networkid 1912 --syncmode full --history.chain all \
-    --nodiscover --maxpeers 0 --netrestrict 127.0.0.1/32 --port "$p2p" \
+    --nodiscover --maxpeers 2 --netrestrict 127.0.0.1/32 --nat extip:127.0.0.1 --port "$p2p" \
     --http --http.addr 127.0.0.1 --http.port "$http" --http.api eth,net,web3,txpool \
     --rpc.allow-unprotected-txs \
     --authrpc.addr 127.0.0.1 --authrpc.port "$auth" --authrpc.jwtsecret /secrets/jwt.hex
@@ -98,45 +107,24 @@ start_el() {
 }
 
 start_els() {
+  ((DRY_RUN)) || echo "$datadir2" > "$STATE_DIR/el117-b-datadir"
   start_el el117 "$datadir" "$R_EL117_HTTP_PORT" "$R_EL117_P2P_PORT" "$R_EL117_AUTH_PORT"
   start_el el117-b "$datadir2" "$R_EL117B_HTTP_PORT" "$R_EL117B_P2P_PORT" "$R_EL117B_AUTH_PORT"
-}
-
-bn_has_genesis() { bn_get "$1" /eth/v1/beacon/genesis > /dev/null 2>&1; }
-
-# G3, as Lighthouse loaded it.
-check_genesis_loaded() {
-  local genesis state
-  wait_until "$WAIT_SECONDS" "$POLL_SECONDS" "bn genesis API" bn_has_genesis "$bn_url"
-  genesis="$(bn_get "$bn_url" /eth/v1/beacon/genesis)"
-  [[ "$(json_get data.genesis_time <<< "$genesis")" == "$genesis_time" ]] || die "Lighthouse genesis time differs from pins.txt (G3)"
-  state="$(mktemp)"
-  curl -sf -m 120 "$bn_url/eth/v2/debug/beacon/states/genesis" > "$state" || die "cannot read the genesis state from Lighthouse"
-  python3 -I -c '
-import json, sys
-s = json.load(open(sys.argv[1]))["data"]
-f = json.load(open(sys.argv[2]))
-checks = {
-    "payload block_hash = hash(N)": s["latest_execution_payload_header"]["block_hash"] == f["hash"],
-    "eth1_data.block_hash = hash(N)": s["eth1_data"]["block_hash"] == f["hash"],
-    "eth1_data.deposit_root = contract": s["eth1_data"]["deposit_root"] == f["deposit_root"],
-    "eth1_data.deposit_count = contract": int(s["eth1_data"]["deposit_count"]) == f["deposit_count"],
-    "eth1_deposit_index = count": int(s["eth1_deposit_index"]) == f["deposit_count"],
-    "validators = count": len(s["validators"]) == f["deposit_count"],
-    "every balance 32 CMU": all(int(b) == 32_000_000_000 for b in s["balances"]),
-}
-bad = [k for k, ok in checks.items() if not ok]
-print("G3 as Lighthouse loaded it: " + ("OK" if not bad else "FAILED: " + ", ".join(bad)))
-sys.exit(1 if bad else 0)' "$state" "$STATE_DIR/freeze.json" >&2 || { rm -f "$state"; die "genesis.ssz check in Lighthouse failed (G3)"; }
-  rm -f "$state"
-  grep -q '^genesis_validators_root=' "$CC_DIR/pins.txt" ||
-    echo "genesis_validators_root=$(json_get data.genesis_validators_root <<< "$genesis")" >> "$CC_DIR/pins.txt"
 }
 
 check_same_genesis() {
   wait_until "$WAIT_SECONDS" "$POLL_SECONDS" "bn-b genesis API" bn_has_genesis "$bn2_url"
   [[ "$(bn_get "$bn2_url" /eth/v1/beacon/genesis)" == "$(bn_get "$bn_url" /eth/v1/beacon/genesis)" ]] ||
     die "bn-b loaded another genesis than bn"
+}
+
+# Without this neither beacon node finds the other again after a restart (Rehearsal 1). Run it again
+# by hand after one: only the units have the timer (host/pos-units.sh --rehearsal adopt).
+trust_each_other() {
+  install -d -m 755 "$STATE_DIR/peers-a" "$STATE_DIR/peers-b"
+  (pos_load r-a && write_identity "$STATE_DIR/peers-b/a.json" a)
+  (pos_load r-b && write_identity "$STATE_DIR/peers-a/b.json" b)
+  "$MAINNET_DIR/host/pos-peers.sh" r-a r-b
 }
 
 # start_vc <set> <index> : keys copied from the root-only dir into the VC's own datadir.
@@ -174,10 +162,11 @@ step copy-second-datadir copy_second_datadir
 step jwt-secret jwt_secret
 step start-els start_els
 step start-bn start_bn1
-((DRY_RUN)) || step check-genesis-loaded check_genesis_loaded
+((DRY_RUN)) || step check-genesis-loaded check_genesis_loaded "$bn_url" "$CC_DIR" "$STATE_DIR/freeze.json"
 step start-bn-b start_bn2 loopback
 if ((!DRY_RUN)); then
   step check-same-genesis check_same_genesis
+  step trusted-peers trust_each_other
   step bns-peered wait_bns_peered
 fi
 step start-vcs start_vcs

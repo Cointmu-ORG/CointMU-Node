@@ -1,0 +1,18 @@
+# geth 1.17.11 of the PoS stack (host/pos-run.sh). Installed by host/pos-units.sh.
+[Unit]
+Description=CointMU 1912 PoS: geth (%i)
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=@MAINNET_DIR@/host/pos-run.sh %i geth
+ExecStop=@MAINNET_DIR@/host/pos-run.sh %i geth --stop
+Restart=always
+RestartSec=10
+# Longer than the container's own stop time (EL_STOP_SECONDS), so systemd never cuts a clean stop.
+TimeoutStopSec=330
+
+[Install]
+WantedBy=multi-user.target

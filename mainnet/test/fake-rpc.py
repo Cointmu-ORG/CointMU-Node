@@ -8,7 +8,8 @@ The scenario is read on every request, so a test can change it between runs:
    "calls": {"<4-byte selector>": "<result>"}, "logs": [log, ...], "txs": {"<hash>": {tx}},
    "receipts": {"<tx hash>": {receipt}},
    "txpool_pending": "0x0", "errors": {"<method>": "<message>"}, "results": {"<method>": <result>},
-   "beacon": {"<GET path with query>": <JSON reply>}}   (beacon API, GET; 404 when absent)
+   "beacon": {"<GET path with query>": <JSON reply>}}   (beacon API, GET and POST; 404 when absent)
+Beacon POST bodies go to the file "posts" next to the scenario, as "<path> <body>".
 Every method name goes to the file "methods" next to the scenario, so a test can prove what was not called.
 Like a non-archive geth, it refuses state older than the last 128 blocks.
 """
@@ -69,7 +70,12 @@ def answer(s: dict, method: str, params: list):
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self) -> None:
-        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        if self.path != "/":
+            with (SCENARIO.parent / "posts").open("a") as posts:
+                posts.write(f"{self.path} {body.decode()}\n")
+            return self.do_GET()
+        request = json.loads(body)
         scenario = json.loads(SCENARIO.read_text())
         with (SCENARIO.parent / "methods").open("a") as methods:
             methods.write(request["method"] + "\n")

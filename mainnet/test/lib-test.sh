@@ -45,7 +45,7 @@ for _ in $(seq 50); do [[ -s "$work/port" && -s "$work/port2" ]] && break; sleep
 port="$(cat "$work/port")" port2="$(cat "$work/port2")"
 url="http://127.0.0.1:$port"
 
-cp "$mainnet/config/images.env" "$mainnet/config/requirements-bls.txt" "$mainnet/config/docker.env" "$work/config/"
+cp "$mainnet/config/images.env" "$mainnet/config/requirements-bls.txt" "$mainnet/config/docker.env" "$mainnet/config/pos.env" "$work/config/"
 sed 's/^MIN_GENESIS_ACTIVE_VALIDATOR_COUNT=.*/MIN_GENESIS_ACTIVE_VALIDATOR_COUNT=2/' \
   "$mainnet/config/fork-schedule.env" > "$work/config/fork-schedule.env"
 sed -e "s#^REHEARSAL_DIR=.*#REHEARSAL_DIR=$work/rehearsal#" -e "s#^REHEARSAL_LOG_DIR=.*#REHEARSAL_LOG_DIR=$work/rehearsal/logs#" \

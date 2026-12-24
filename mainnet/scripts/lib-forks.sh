@@ -35,6 +35,9 @@ check_el_fork() {
   done
 }
 
+# fork_version <name> : the rehearsal's (prefix R_) or, with FORK_VERSION_PREFIX empty, the real one.
+fork_version() { local var="${FORK_VERSION_PREFIX-R_}$1_FORK_VERSION"; echo "${!var}"; }
+
 check_cl_forks() {
   local schedule fork
   schedule="$(bn_get "$bn_url" /eth/v1/config/fork_schedule)" fork="$(bn_get "$bn_url" /eth/v1/beacon/states/head/fork)"
@@ -42,10 +45,10 @@ check_cl_forks() {
 import json, sys
 have = {f["current_version"]: f["epoch"] for f in json.loads(sys.argv[1])["data"]}
 sys.exit(any(have.get(v) != e for v, e in zip(sys.argv[2::2], sys.argv[3::2])))' "$schedule" \
-    "$R_DENEB_FORK_VERSION" "$cancun" "$R_ELECTRA_FORK_VERSION" "$prague" "$R_FULU_FORK_VERSION" "$osaka" &&
+    "$(fork_version DENEB)" "$cancun" "$(fork_version ELECTRA)" "$prague" "$(fork_version FULU)" "$osaka" &&
     ok "beacon fork schedule: Deneb $cancun, Electra $prague, Fulu $osaka" ||
     fail "beacon fork schedule is not Deneb $cancun, Electra $prague, Fulu $osaka"
-  [[ "$(json_get data.current_version <<< "$fork") $(json_get data.epoch <<< "$fork")" == "$R_FULU_FORK_VERSION $osaka" ]] &&
+  [[ "$(json_get data.current_version <<< "$fork") $(json_get data.epoch <<< "$fork")" == "$(fork_version FULU) $osaka" ]] &&
     ok "head state is Fulu since epoch $osaka" || fail "head state is not Fulu since epoch $osaka"
 }
 

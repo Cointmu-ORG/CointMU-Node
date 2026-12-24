@@ -21,7 +21,9 @@ readonly ARCHIVE_ROOT=/var/log/cointmu-rehearsal
 readonly UID_RECORD=/var/lib/cointmu-rehearsal/last-uid
 readonly STOP_TIMEOUT_SECONDS=180
 readonly POS_CONTAINERS=(vc-a vc-b vc-c bn-b bn el117-b el117 el117-check)
-readonly POS_PATHS=(vc-a vc-b vc-c bn-b bn el117-b el117-direct el117-import chain-config state/el117-datadir state/g11.txt)
+readonly POS_PATHS=(vc-a vc-b vc-c bn-b bn el117-b el117-direct el117-import chain-config state/el117-datadir state/g11.txt
+  state/el117-b-datadir state/peers-a state/peers-b state/pos-a state/pos-b state/pos-c)
+readonly POS_UNITS='cointmu-*@r-[abc].*'
 readonly KEPT_GLOBS=('*.json' '*.txt' '*.yaml' '*.env' '*.sha256' 'deployer-nonce' 'deployer-tx.hash')
 
 mode="" restart_miner=0
@@ -71,6 +73,15 @@ restart_prod_miner() {
   ((restart_miner)) || { log "production miner left as it is (add --restart-prod-miner to start it)"; return; }
   require_set PROD_USER PROD_PATH PROD_MINER_APP
   run as_prod "pm2 start '$PROD_MINER_APP' > /dev/null"
+}
+
+# adopted_units : enabled units of pos-units.sh --rehearsal adopt.
+adopted_units() { find /etc/systemd/system -path "*.wants/$POS_UNITS" -print -quit 2> /dev/null; }
+
+# Before the containers: a unit would start its container again.
+remove_units() {
+  [[ -n "$(adopted_units)" ]] || return 0
+  if ((DRY_RUN)); then "$MAINNET_DIR/host/pos-units.sh" --dry-run remove r-a r-b r-c; else "$MAINNET_DIR/host/pos-units.sh" remove r-a r-b r-c; fi
 }
 
 remove_containers() {
@@ -130,6 +141,7 @@ verify() {
   for found in "$REHEARSAL_DIR" "$REHEARSAL_SECRETS_DIR" "$R_G12_BUNDLE"; do
     [[ ! -e "$found" ]] || { log "LEFT: $found"; left=1; }
   done
+  [[ -z "$(adopted_units)" ]] || { log "LEFT: systemd units of the rehearsal"; left=1; }
   ! id "$REHEARSAL_USER" > /dev/null 2>&1 || { log "LEFT: user $REHEARSAL_USER"; left=1; }
   for ipt in iptables ip6tables; do
     for chain in CMU-REHEARSAL-OUT CMU-REHEARSAL-IN; do
@@ -154,12 +166,14 @@ if [[ "$mode" == rewind ]]; then
   [[ ! -e "$G12_MARKER" ]] || die "the G12 window is open: run g12-window.sh close first"
   [[ -s "$REHEARSAL_DIR/state/freeze.json" ]] || die "no freeze.json: nothing to go back to"
   step archive archive_results
+  step remove-units remove_units
   step remove-pos remove_pos
   log "back at the frozen block N: go on with render-chain-config.sh --rehearsal (step 10)"
   exit 0
 fi
 remind_self_tx
 step archive archive_results
+step remove-units remove_units
 step stop-containers remove_containers
 step remove-files remove_files
 step remove-user-firewall remove_user_and_firewall

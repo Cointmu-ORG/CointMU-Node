@@ -11,7 +11,7 @@ set -euo pipefail
 source "$(dirname "$0")/lib-test.sh"
 
 readonly SERVER=192.0.2.11 MESH=192.0.2.12 STRANGER=192.0.2.66 SERVER6=2001:db8::11 STRANGER6=2001:db8::66
-readonly P2P=30303 WEB=8585 REMOTE_PORT=41234
+readonly P2P=30303 WEB=8585 REMOTE_PORT=41234 POS_GETH=30313 POS_BN=9100
 
 pids=()
 trap 'kill "${pids[@]}" "$fake_pid" "$fake2_pid" 2> /dev/null || true; rm -rf "$work"' EXIT
@@ -27,7 +27,7 @@ there ip link set lo up
 for address in "$MESH/24" "$STRANGER/24"; do there ip addr add "$address" dev peer0; done
 there ip addr add "$STRANGER6/64" dev peer0 nodad
 there ip link set peer0 up
-python3 -I "$here/probe.py" serve :: "$P2P" "$WEB" & pids+=($!)
+python3 -I "$here/probe.py" serve :: "$P2P" "$WEB" "$POS_GETH" "$POS_BN" & pids+=($!)
 # One server per address: a UDP answer from a shared one would come from the first address.
 for address in "$MESH" "$STRANGER" "$STRANGER6"; do
   there python3 -I "$here/probe.py" serve "$address" "$REMOTE_PORT" & pids+=($!)
@@ -50,7 +50,7 @@ cat > "$work/bin/systemctl" << EOF
 #!/usr/bin/env bash
 echo "\$*" >> "$work/systemctl-calls"
 # Like systemd: \`show\` exits 0 for a missing unit too.
-[[ "\$1" != show ]] || { [[ "\${*: -1}" == "\$(cat "$work/pm2-unit")" ]] && echo loaded || echo not-found; }
+[[ "\$1" != show ]] || { grep -qxF -- "\${*: -1}" "$work/pm2-unit" && echo loaded || echo not-found; }
 EOF
 chmod +x "$work/bin/systemctl"
 host_env srv-a
@@ -122,6 +122,38 @@ expect "remove" 0 "outside peers can connect again" fw remove
 expect "opens everything again" 0 "" all_open
 expect "takes the boot unit away without stopping PM2" 1 "" grep -E '(^| )stop ' "$work/systemctl-calls"
 expect "remove again is fine" 0 "" fw remove
+
+# ---- --pos: the new stack's own table, next to the old node's or without it ---------------------------------
+pos_users=(root root root)
+[[ "$geth_user" == root ]] || pos_users=(nobody daemon bin)
+sed -i -e "s/^POS_GETH_USER=.*/POS_GETH_USER=${pos_users[0]}/" -e "s/^POS_BN_USER=.*/POS_BN_USER=${pos_users[1]}/" \
+  -e "s/^POS_VC_USER=.*/POS_VC_USER=${pos_users[2]}/" "$work/config/pos.env"
+expect "--pos refuses without the units it must start before" 1 "no cointmu-geth@mainnet.service" fw --pos apply
+printf '%s\n' cointmu-geth@mainnet.service cointmu-bn@mainnet.service "pm2-$geth_user.service" > "$work/pm2-unit"
+expect "--pos apply" 0 "P2P firewall applied" fw --pos apply
+expect "--pos check" 0 "P2P firewall OK" fw --pos check
+expect "the old node's table is not touched" 1 "is not loaded" fw check
+for proto in tcp udp; do
+  for p2p_port in "$POS_GETH" "$POS_BN"; do
+    expect "$proto $p2p_port in: a mesh server connects" 0 "" in_from "$proto" "$MESH" "$SERVER" "$p2p_port"
+    expect "$proto $p2p_port in: a stranger does not" 1 "" in_from "$proto" "$STRANGER" "$SERVER" "$p2p_port"
+    expect "$proto $p2p_port in: nor on IPv6" 1 "" in_from "$proto" "$STRANGER6" "$SERVER6" "$p2p_port"
+  done
+  expect "$proto in: the old node's port is not its business" 0 "" in_from "$proto" "$STRANGER" "$SERVER" "$P2P"
+done
+if [[ "$geth_user" != root ]]; then
+  for user in "${pos_users[@]}"; do
+    expect "out: $user reaches a mesh server" 0 "" setpriv --reuid "$user" --clear-groups python3 -I "$work/probe.py" udp "$MESH" "$REMOTE_PORT"
+    expect "out: $user does not reach a stranger" 1 "" setpriv --reuid "$user" --clear-groups python3 -I "$work/probe.py" udp "$STRANGER" "$REMOTE_PORT"
+  done
+fi
+expect "its boot unit comes before geth and the beacon node" 0 "^Before=cointmu-geth@mainnet.service cointmu-bn@mainnet.service$" \
+  cat "$work/units/cointmu-p2p-fw-pos.service"
+expect "both tables together" 0 "P2P firewall applied" fw apply
+expect "--pos remove leaves the old node's firewall" 0 "" fw --pos remove
+expect "(still on)" 0 "P2P firewall OK" fw check
+expect "and opens the new ports" 0 "" in_from udp "$STRANGER" "$SERVER" "$POS_BN"
+expect "remove the old one too" 0 "" fw remove
 
 ((failures == 0)) || { echo "$failures failed"; exit 1; }
 echo "all passed"

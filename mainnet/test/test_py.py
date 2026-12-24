@@ -3,14 +3,17 @@
 Fixture: fixtures/lighthouse-hoodi-0x01-deposits.json is a public test vector of the Lighthouse
 repository (validator_manager/test_vectors, ethstaker-deposit-cli 1.3.0 output for Hoodi).
 """
+import argparse
 import hashlib
 import json
 import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 MAINNET = HERE.parent
@@ -21,6 +24,7 @@ import beacon_state
 import chain_config
 import deposits
 import ethcodec
+import slashing_copy
 
 VECTOR = HERE / "fixtures" / "lighthouse-hoodi-0x01-deposits.json"
 VECTOR_WITHDRAWAL = "0x0f51bb10119727a7e5eA3538074fb341F56B09Ad"
@@ -245,6 +249,65 @@ class BeaconState(unittest.TestCase):
         self.assertTrue(any("eth1_deposit_count" in p for p in problems))
         self.assertTrue(any("validators differ" in p for p in problems))
         self.assertTrue(any("genesis_time" in p for p in problems))
+
+
+class MoveE(unittest.TestCase):
+    def test_only_the_three_forks_move_and_pins_follow(self):
+        devnet = REPO / "devnet" / "chain-config"
+        with tempfile.TemporaryDirectory() as tmp:
+            source, out = Path(tmp) / "in", Path(tmp) / "out"
+            source.mkdir()
+            out.mkdir()
+            genesis = json.loads((devnet / "genesis.json").read_text())
+            genesis["config"]["shanghaiTime"] = 1000 + 192
+            config = re.sub(r"^CAPELLA_FORK_EPOCH:.*$", "CAPELLA_FORK_EPOCH: 1", (devnet / "config.yaml").read_text(), flags=re.M)
+            (source / "genesis.json").write_text(json.dumps(genesis))
+            (source / "config.yaml").write_text(config)
+            zero = "0" * 64
+            (source / "pins.txt").write_text(
+                f"{zero}  genesis.json\n{zero}  config.yaml\n{'1' * 64}  genesis.ssz\n"
+                "genesis_time=1000\ne_epoch=5\nprague_epoch=6\nosaka_epoch=7\ngenesis_validators_root=0xaa\n")
+            chain_config.cmd_move_e(argparse.Namespace(dir=str(source), out=str(out), e_epoch=500))
+            moved = json.loads((out / "genesis.json").read_text())
+            changed = {k for k in moved["config"] if moved["config"][k] != genesis["config"].get(k)}
+            self.assertLessEqual({"cancunTime", "pragueTime", "osakaTime"}, changed)
+            self.assertLessEqual(changed, {"cancunTime", "pragueTime", "osakaTime", "bpo1Time", "bpo2Time"})
+            self.assertEqual(moved["config"]["pragueTime"], 1000 + 501 * 192)
+            without_config = [{k: v for k, v in g.items() if k != "config"} for g in (moved, genesis)]
+            self.assertEqual(*without_config)
+            pins = (out / "pins.txt").read_text()
+            self.assertIn(f"{hashlib.sha256((out / 'config.yaml').read_bytes()).hexdigest()}  config.yaml", pins)
+            self.assertIn(f"{'1' * 64}  genesis.ssz", pins)
+            self.assertIn("e_epoch=500\nprague_epoch=501\nosaka_epoch=502\ngenesis_validators_root=0xaa\n", pins)
+
+
+class SlashingCopy(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.source, self.target = (Path(self.tmp.name) / n for n in ("source.sqlite", "copy.sqlite"))
+        self.client = sqlite3.connect(self.source)
+        self.addCleanup(self.client.close)
+        self.client.execute("PRAGMA locking_mode=EXCLUSIVE")  # as Lighthouse
+        for table in ("signed_blocks", "signed_attestations"):
+            self.client.execute(f"CREATE TABLE {table} (validator_id INTEGER)")
+        self.client.execute("INSERT INTO signed_attestations VALUES (1)")
+        self.client.commit()
+
+    def test_copies_a_database_that_its_client_keeps_locked(self):
+        with self.assertRaises(sqlite3.OperationalError):
+            sqlite3.connect(self.source, timeout=0).execute("SELECT 1 FROM signed_blocks").fetchall()
+        self.assertEqual(slashing_copy.copy_once(self.source, self.target), 1)
+
+    def test_a_copy_during_a_write_does_not_count(self):
+        states = iter([(1, 1), (2, 1)])
+        with mock.patch.object(slashing_copy, "state", lambda _: next(states)):
+            self.assertIsNone(slashing_copy.copy_once(self.source, self.target))
+
+    def test_a_damaged_copy_does_not_count(self):
+        self.client.close()
+        self.source.write_bytes(self.source.read_bytes()[:4096] + b"x" * 4096)
+        self.assertIsNone(slashing_copy.copy_once(self.source, self.target))
 
 
 if __name__ == "__main__":

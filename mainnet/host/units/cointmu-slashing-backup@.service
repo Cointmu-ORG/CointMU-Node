@@ -1,0 +1,7 @@
+# A checked copy of the running validator client's slashing DB (host/pos-vc.sh backup).
+[Unit]
+Description=CointMU 1912 PoS: slashing DB copy (%i)
+
+[Service]
+Type=oneshot
+ExecStart=@MAINNET_DIR@/host/pos-vc.sh %i backup
