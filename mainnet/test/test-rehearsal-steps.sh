@@ -13,6 +13,8 @@ sed -i 's/^require_root() {$/&\n  return 0/' "$work/mainnet/scripts/lib.sh"
 patched="$work/mainnet"
 printf '#!/usr/bin/env bash\n[[ "${*: -1}" == cmu-rehearsal ]] && { echo 995; exit; }\nexec %s "$@"\n' "$(command -v id)" > "$work/bin/id"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$work/bin/sleep"
+# nft stub: keeps the last loaded rules, accepts everything.
+printf '#!/usr/bin/env bash\ncase "$*" in *list*) cat "$STUB_DIR/nft" ;; "-c -f -") cat > /dev/null ;; "-f "*) cp "$2" "$STUB_DIR/nft" ;; esac\n' > "$work/bin/nft"
 chmod +x "$work/bin/"*
 sed -i -e "s#^R_EL117_HTTP_PORT=.*#R_EL117_HTTP_PORT=$port#" \
   -e "s#^REHEARSAL_SECRETS_DIR=.*#REHEARSAL_SECRETS_DIR=$work/rehearsal-secrets#" "$work/config/rehearsal.env"
