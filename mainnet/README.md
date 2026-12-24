@@ -301,7 +301,8 @@ When the four system contracts are not verified in time, `E` must move: without 
 invalid. On one server after the other, each at least 2 hours before the old `E`:
 `scripts/move-e.sh --production --e <epoch>`, then `scripts/verify.sh --production` until finality is back, then the next
 server. **All three need the same epoch and the same printed sha256 before the old `E`.** The server's validators attest again
-about 3 epochs after the restart. Until then the other two are exactly 2/3. Update the tracked `mainnet/chain-config` afterwards.
+about 3 epochs after the restart. Until then the other two are exactly 2/3. If the script fails half way, repair the cause and
+run the same command again: it goes on with the unfinished move, without the finality check. Update the tracked `mainnet/chain-config` afterwards.
 
 ## Real 1912: signing in an offline batch
 

@@ -11,7 +11,8 @@
 #      checks that both name the new E, then starts the validator client. It goes through its start
 #      conditions and the doppelganger check as after any restart, so this server attests again about
 #      3 epochs later
-# Safe to repeat, also after a failure half way.
+# Safe to repeat. A move that stopped half way has left this server's nodes down or restarting, so the same
+# command goes on without the finality check, and the old E only has to be ahead. <state dir>/move-e marks it.
 set -euo pipefail
 source "$(dirname "$0")/lib.sh"
 source "$(dirname "$0")/lib-pos.sh"
@@ -48,16 +49,27 @@ fi
 pos_load "${instances[0]}"
 [[ -s "$pos_cc_dir/pins.txt" ]] || die "no chain config in $pos_cc_dir: nothing runs here yet"
 old_e="$(pin e_epoch)" genesis_time="$(pin genesis_time)"
+# The epoch of a move that has begun to stop this server and is not finished.
+move_file="$pos_state_dir/move-e"
 
 epoch_time() { echo $((genesis_time + $1 * SECONDS_PER_EPOCH)); }
 
 check_time() {
-  local left lag
+  local left lag head final unfinished
   ((new_e >= old_e)) || die "E is $old_e: it can only move later, not to $new_e"
   left=$(($(epoch_time "$old_e") - $(date +%s)))
+  if [[ -e "$move_file" ]]; then
+    unfinished="$(cat "$move_file")"
+    [[ "$unfinished" == "$new_e" ]] || die "the move to E=$unfinished is not finished on this server: finish it first (--e $unfinished)"
+    ((left > 0)) || die "the E in place (epoch $old_e) has passed during an unfinished move: change nothing, a maintainer decides"
+    log "going on with the unfinished move to E=$new_e"
+    return
+  fi
   ((left >= lead)) || die "the E in place (epoch $old_e) is $left s away, less than $lead s: too late to move it safely"
   if [[ -n "$no_finality" ]]; then warn "going on without the finality check: $no_finality"; return; fi
-  lag=$(($(head_epoch "$pos_bn_url") - $(finalized_epoch "$pos_bn_url")))
+  head="$(head_epoch "$pos_bn_url" 2> /dev/null)" && final="$(finalized_epoch "$pos_bn_url" 2> /dev/null)" ||
+    die "the beacon node does not answer, so finality is unknown: repair it first, or give --without-finality <reason>"
+  lag=$((head - final))
   ((lag <= MAX_FINALITY_LAG_EPOCHS)) || die "finality is $lag epochs behind: wait for the server before this one, or give --without-finality <reason>"
 }
 
@@ -83,8 +95,12 @@ start_nodes() { each start geth; each start bn; }
 
 # apply_config <dir with the new files> : nothing runs now.
 apply_config() {
-  local instance marker sha
-  run install -m 644 "$1/genesis.json" "$1/config.yaml" "$1/pins.txt" "$pos_cc_dir/"
+  local instance marker sha file
+  # Whole files only, pins.txt last: after a failure in between, rendering again gives the same three files.
+  for file in genesis.json config.yaml pins.txt; do
+    run install -m 644 "$1/$file" "$pos_cc_dir/$file.new"
+    run mv -f "$pos_cc_dir/$file.new" "$pos_cc_dir/$file"
+  done
   sha="$(sha256sum < "$1/genesis.json" | cut -d' ' -f1)"
   for instance in "${instances[@]}"; do
     pos_load "$instance"
@@ -103,6 +119,17 @@ names_new_e() {
     [[ "$(bn_get "$pos_bn_url" /eth/v1/config/spec 2> /dev/null | json_get data.DENEB_FORK_EPOCH 2> /dev/null)" == "$new_e" ]]
 }
 
+# all_name_new_e : on every instance. Run it in a subshell: it loads them.
+all_name_new_e() {
+  local instance
+  for instance in "${instances[@]}"; do
+    pos_load "$instance"
+    ! has_role geth || names_new_e || return 1
+  done
+}
+
+begin_move() { if ((!DRY_RUN)); then echo "$new_e" > "$move_file"; fi; }
+
 check_nodes() {
   local instance
   for instance in "${instances[@]}"; do
@@ -120,13 +147,15 @@ step check-time check_time
 step render python3 -I "$PY_DIR/chain_config.py" move-e --dir "$pos_cc_dir" --out "$work" --e-epoch "$new_e"
 log "E $old_e to $new_e ($(date -u -d "@$(epoch_time "$new_e")" +%FT%TZ)); must be equal on every server:"
 (cd "$work" && sha256sum genesis.json config.yaml) >&2
-if names_new_e; then log "geth and the beacon node have E=$new_e already"
+if (all_name_new_e); then log "geth and the beacon node have E=$new_e already"
 else
+  step begin-move begin_move
   step stop-stack stop_stack
   step apply-config apply_config "$work"
   step start-nodes start_nodes
-  ((DRY_RUN)) || step check-nodes check_nodes
 fi
+((DRY_RUN)) || step check-nodes check_nodes
 # Last: a validator client that finds no beacon node exits 1, and would then be held.
 step start-validators each start vc
+run rm -f "$move_file"
 log "E is $new_e on $SERVER_LABEL. Next server only when finality is back: scripts/verify.sh"

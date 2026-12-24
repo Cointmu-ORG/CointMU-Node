@@ -42,6 +42,7 @@ case "$1" in
   rm) rm -f "$d/$name.state" "$d/$name.log" ;;
   exec) if [[ "$*" == *addPeer* ]]; then echo true; elif [[ "$*" == *admin.peers* ]]; then cat "$d/el-peers"; else echo 0; fi ;;
   run) exit "$(cat "$d/run-exit" 2> /dev/null || echo 0)" ;;
+  start | stop) [[ ! -x "$d/nodes" ]] || "$d/nodes" "$1" "$name" ;;
 esac
 EOF
 printf '#!/usr/bin/env bash\necho "$*" >> "%s/systemctl"\n[[ "$1" != is-* ]]\n' "$work" > "$work/bin/systemctl"
@@ -320,6 +321,73 @@ expect "move-e --dry-run stops the validator client first and geth last" 0 "" mo
 cp "$work/out" "$work/moved"
 expect "(order)" 0 "^vc bn geth$" bash -c "sed -n 's/.*DRY-RUN: docker stop .* cmu-pos-//p' '$work/moved' | paste -sd' '"
 expect "and changes nothing" 0 "" test "$sum" == "$(sha256sum "$pos/chain-config/config.yaml")"
+
+# A failure at each step, then the same command again. What the nodes answer follows their containers: nothing
+# while the beacon node is stopped, the new E once it is started on the new files.
+cp -R "$pos/chain-config" "$work/cc-before"
+cp "$work/scenario.json" "$work/old.json"
+change "s['results'] = {'eth_config': {'next': {'activationTime': $((before + 2000 * 192))}}}; s['beacon']['/eth/v1/config/spec'] = {'data': {'DENEB_FORK_EPOCH': '2000'}}"
+cp "$work/scenario.json" "$work/new.json"
+cat > "$work/docker/nodes" << EOF
+#!/usr/bin/env bash
+[[ "\$*" != "\$(cat "$work/fail-on")" ]] || exit 1
+[[ "\$1" == start ]] && echo "true 0" > "$work/docker/\$2.state" || echo "false 0" > "$work/docker/\$2.state"
+[[ "\$2" == cmu-pos-bn ]] || exit 0
+if [[ "\$1" == stop ]]; then echo '{}' > "$work/scenario.json"; else cp "$work/new.json" "$work/scenario.json"; fi
+EOF
+cat > "$work/bin/install" << EOF
+#!/usr/bin/env bash
+[[ "\$(cat "$work/fail-on")" != install || "\$*" != *config.yaml* ]] || exit 1
+exec $(command -v install) "\$@"
+EOF
+chmod +x "$work/docker/nodes" "$work/bin/install"
+old_state() {
+  rm -rf "$pos/chain-config" "$sd/move-e"; cp -R "$work/cc-before" "$pos/chain-config"
+  healthy; cp "$work/old.json" "$work/scenario.json"; echo none > "$work/fail-on"; echo 0 > "$work/docker/run-exit"
+}
+moved() {
+  [[ ! -e "$sd/move-e" && "$(sed -n 's/^e_epoch=//p' "$pos/chain-config/pins.txt")" == 2000 ]] &&
+    grep -q '^DENEB_FORK_EPOCH: 2000$' "$pos/chain-config/config.yaml" &&
+    grep -q "\"cancunTime\": $((before + 2000 * 192))" "$pos/chain-config/genesis.json" &&
+    [[ "$(cat "$work/docker/"cmu-pos-{geth,bn,vc}.state | sort -u)" == "true 0" ]]
+}
+old_state
+expect "move-e in one go" 0 "E is 2000 on srv-a" move --e 2000
+expect "  moved, and nothing is left unfinished" 0 "" moved
+for failure in "stop-stack:stop cmu-pos-vc" "stop-stack:stop cmu-pos-bn" "stop-stack:stop cmu-pos-geth" "apply-config:install" \
+  "apply-config:geth init" "start-nodes:start cmu-pos-geth" "start-nodes:start cmu-pos-bn" "start-validators:start cmu-pos-vc"; do
+  old_state; echo "${failure#*:}" > "$work/fail-on"
+  [[ "$failure" != *init ]] || echo 1 > "$work/docker/run-exit"
+  expect "move-e fails at '${failure#*:}'" 1 "step ${failure%%:*} failed" move --e 2000
+  echo none > "$work/fail-on"; echo 0 > "$work/docker/run-exit"
+  expect "  the same command finishes it" 0 "going on with the unfinished move to E=2000" move --e 2000
+  expect "  moved, and nothing is left unfinished" 0 "" moved
+done
+old_state; echo "stop cmu-pos-geth" > "$work/fail-on"
+expect "an unfinished move" 1 "step stop-stack failed" move --e 2000
+echo none > "$work/fail-on"
+expect "  refuses another epoch" 1 "the move to E=2000 is not finished" move --e 2001
+pins "$before" 440
+expect "  refuses once the old E has passed" 1 "has passed during an unfinished move" move --e 2000
+pins "$before" "$e_soon"
+expect "  goes on when the old E has come close" 0 "E is 2000 on srv-a" move --e 2000
+old_state; echo '{}' > "$work/scenario.json"
+expect "a first move with the beacon node down is refused" 1 "the beacon node does not answer, so finality is unknown" move --e 2000
+cp "$work/out" "$work/refused"
+expect "  without an arithmetic error" 1 "" grep "syntax error" "$work/refused"
+expect "  and leaves no mark" 1 "" test -e "$sd/move-e"
+
+# The rehearsal has two node pairs: one that is done must not hide the other.
+old_state; rm -f "$work/docker/"*.state
+sed -i 's/^SERVER_LABEL=.*/SERVER_LABEL=srv-c/' "$work/config/host.env"
+sed -i "s/^R_EL117B_HTTP_PORT=.*/R_EL117B_HTTP_PORT=$port2/" "$work/config/rehearsal.env"
+cp "$work/cc-before/"* "$r/chain-config/"; mkdir -p "$r/state/pos-a"; echo 2000 > "$r/state/pos-a/move-e"
+cp "$work/new.json" "$work/scenario.json"
+pair() { "$patched/scripts/move-e.sh" --dry-run --rehearsal --e 2000; }
+echo '{}' > "$work/scenario2.json"
+expect "one of two pairs done: the move goes on" 0 "DRY-RUN: docker stop .* cmu-r1-el117-b" pair
+cp "$work/new.json" "$work/scenario2.json"
+expect "both done: only the validator clients are started" 0 "have E=2000 already" pair
 
 ((failures == 0)) || { echo "$failures failed"; exit 1; }
 echo "all passed"
