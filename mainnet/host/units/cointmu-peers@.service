@@ -1,0 +1,8 @@
+# Tells geth and the beacon node about the other servers again (host/pos-peers.sh).
+[Unit]
+Description=CointMU 1912 PoS: trusted peers (%i)
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=@MAINNET_DIR@/host/pos-peers.sh %i

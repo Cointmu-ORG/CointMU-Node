@@ -10,12 +10,18 @@
 # datadir itself is never opened by 1.17 (rule R10: rollback only from copies and archives).
 #
 #   upgrade-el.sh [--dry-run] --rehearsal --path direct|import
-# Production runs per server on Jan 5-12 and comes with the Rehearsal 2 scripts.
+#   upgrade-el.sh [--dry-run] --production     (upgrade-el-production.sh: path direct, on a copy)
 # Idempotent: a path whose datadir passed before is only re-checked. After another render
 # (render-chain-config.sh --force) `geth init` first gives it the new fork times. A datadir that
 # start.sh already ran is past N and fails the check: use rehearsal-wipe.sh --rewind then.
 set -euo pipefail
+if [[ " $* " == *" --production "* ]]; then
+  args=()
+  for arg in "$@"; do [[ "$arg" == --production ]] || args+=("$arg"); done
+  exec "$(dirname "$0")/upgrade-el-production.sh" "${args[@]}"
+fi
 source "$(dirname "$0")/lib.sh"
+source "$(dirname "$0")/lib-el.sh"
 
 readonly FROZEN_DIR="$REHEARSAL_DIR/el110"
 readonly STATE_DIR="$REHEARSAL_DIR/state"
@@ -33,7 +39,7 @@ while [[ $# -gt 0 ]]; do
     *) die "usage: $0 [--dry-run] --rehearsal --path direct|import" ;;
   esac
 done
-((rehearsal)) || die "production EL upgrade is not in this script yet; use --rehearsal"
+((rehearsal)) || die "usage: $0 [--dry-run] --rehearsal --path direct|import | --production"
 [[ "$path" == direct || "$path" == import ]] || die "--path direct|import"
 require_root
 require_rehearsal_host
@@ -103,22 +109,6 @@ start_check_node() {
   ((DRY_RUN)) || wait_until "$RPC_WAIT_SECONDS" "$POLL_SECONDS" "geth 1.17 RPC" el117_up
 }
 
-check_at_n() {
-  local block number
-  [[ "$(hex_to_dec "$(rpc "$url" eth_blockNumber)")" == "$n" ]] || die "1.17 head is not N=$n (G1)"
-  block="$(rpc "$url" eth_getBlockByNumber "[\"$(to_block_tag "$n")\",false]")"
-  [[ "$(json_get hash <<< "$block")" == "$(json_get hash < "$STATE_DIR/freeze.json")" ]] || die "hash(N) differs (G1)"
-  [[ "$(json_get stateRoot <<< "$block")" == "$(json_get state_root < "$STATE_DIR/freeze.json")" ]] || die "stateRoot(N) differs (G1)"
-  python3 -I "$PY_DIR/balance_sample.py" compare --rpc "$url" --sample "$STATE_DIR/balances-N.json" ||
-    die "balance sample differs at N (G1)"
-  for number in 1 $((n / 2)) "$n"; do
-    block="$(rpc "$url" eth_getBlockByNumber "[\"$(to_block_tag "$number")\",true]")"
-    [[ "$block" != null && "$(json_get number <<< "$block")" == "$(to_block_tag "$number")" ]] ||
-      die "block $number not served by 1.17 (G8)"
-  done
-  log "1.17.11 on the $path datadir: head N=$n, hash and stateRoot equal, sample equal, blocks 1, $((n / 2)), $n served"
-}
-
 stop_check_node() {
   run docker stop -t "$STOP_TIMEOUT_SECONDS" "${R_CONTAINER_PREFIX}el117-check" > /dev/null
   run docker rm "${R_CONTAINER_PREFIX}el117-check" > /dev/null
@@ -147,6 +137,6 @@ if ! made_for_genesis "$target/.passed"; then
   fi
 fi
 step start-check-node start_check_node
-((DRY_RUN)) || step check-at-n check_at_n
+((DRY_RUN)) || step check-at-n check_at_n "$url" "$STATE_DIR" "$path datadir"
 step stop-check-node stop_check_node
 step record-path record_path
