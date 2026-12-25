@@ -105,10 +105,11 @@ sys.stdout.write(text)' "$MAINNET_DIR/nginx/tls-gateway.conf" LISTEN="$listen" R
 }
 
 answers() {
-  local pin
+  local pin reply
   pin="$(head -1 "$tls_dir/pins.txt")"
-  curl -sf -m "$HTTP_TIMEOUT_SECONDS" --insecure --pinnedpubkey "sha256//$pin" -H 'Content-Type: application/json' \
-    --data '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' "https://127.0.0.1:$rpc_port" | grep -qF "\"$CHAIN_ID_1912\""
+  reply="$(curl -sf -m "$HTTP_TIMEOUT_SECONDS" --insecure --pinnedpubkey "sha256//$pin" -H 'Content-Type: application/json' \
+    --data '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' "https://127.0.0.1:$rpc_port")" || return 1
+  [[ "$reply" == *"\"$CHAIN_ID_1912\""* ]]
 }
 
 remove_container() {
