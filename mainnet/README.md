@@ -162,7 +162,8 @@ refuses a datadir upgraded for another `genesis.json`.
    outside peer. Keep the window short.
 2. `scripts/g12-window.sh open`. It needs finality past Osaka (`E`+2) and a finalized epoch
    of 256 or later, and refuses less than **14 hours after genesis**: before that, Nimbus refuses the light client
-   data Lighthouse serves for the first sync committee period (Rehearsal 1).
+   data Lighthouse serves for the first sync committee period (plan section 5, "The 14 h rule of G12"). A new genesis starts
+   the 14 hours again.
 3. On the test machine, follow the header of `test-machine/g12-nimbus.sh`. During the sync, run
    `scripts/g12-window.sh check` on `srv-c`.
 4. `scripts/g12-window.sh close`, also when the test failed.
@@ -306,6 +307,22 @@ and when it has never started although genesis is past. Reboots and the timer do
 Lighthouse refuses to start when its head is older than 256 epochs (13 h 39 min). This affects a server that was down that
 long, and all servers after such a stop of the chain. First compare its last finalized root with the other servers. Then
 `touch /var/lib/cointmu-pos/state/ignore-ws-check`, restart `cointmu-bn@mainnet`, and delete the file once the node has synced.
+
+### After a power loss
+
+After 5 minutes on battery NUT shuts down the Proxmox hosts of `srv-a` and `srv-c`, after 21 minutes that of `srv-b`, and at low
+battery all three at once (plan 4.7.1). **No host starts again by itself: power each one on by hand**, with its management
+controller or its power button.
+
+1. Wait until the power is stable. The battery is not full yet, so a second outage can reach low battery sooner.
+2. Power on the host of `srv-b` first: it runs the NUT server that the other two read. Then the other two, close together,
+   because finality needs two servers.
+3. The three servers start with their hosts. On each, `upsc "$UPS_NAME" ups.status` (value in `host.env`) begins with `OL`.
+4. Before the freeze: PM2 starts the old nodes; check with `pm2 ls`. After it: `systemctl list-units 'cointmu-*'`, then
+   `host/pos-vc.sh mainnet status`. The validator client waits for its start conditions by itself. Do not lift a hold only
+   because of the outage.
+5. `scripts/verify.sh --production` when finality is back. If the chain stood still for more than 13 hours, first follow the
+   section above.
 
 ### Moving `E` later
 

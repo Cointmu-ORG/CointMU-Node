@@ -86,7 +86,7 @@ maintainers' notes.
 | Disk | 97 GB root, 80 GB free; NVMe SSD on `pve-a` | 98 GB root, 86 GB free; **HDD RAID** on `pve-b`, shared with the telemetry VM | 97 GB root, 77 GB free; single HDD on `pve-c`, shared with ~60 containers |
 | Chain data (node + miner) | 393 MB + 381 MB | 437 MB + 570 MB | 884 MB + 909 MB |
 | NTP | synchronized (timesyncd), offset −26 ms; time zone Asia/Jakarta (the others UTC) | **synchronized through `pve-b`'s clock** (LXC: no timesyncd, `NTP=no`) | synchronized (timesyncd), offset −25 ms |
-| UPS/NUT on the Proxmox host | **none on `pve-a`** | NUT standalone on `pve-b`, UPS online, ~37 min on battery | **none on `pve-c`** |
+| UPS/NUT on the Proxmox host (changed Dec 24: 4.7.1) | **none on `pve-a`** | NUT standalone on `pve-b`, UPS online, ~37 min on battery (estimate) | **none on `pve-c`** |
 | Guest shutdown timeout (Proxmox `down`) | 240 s | 240 s | **not set** (Proxmox default 180 s) |
 | Guest agent / start at boot | **agent off** / yes | (LXC) / yes | agent on / **no** (`onboot` not set) |
 
@@ -130,9 +130,9 @@ Answers (Dec 17):
   gap: the telemetry VM shares `pve-b` and its disks with `srv-b`, so for `srv-b` that copy is not
   off-host. `srv-b`'s archive therefore also goes to a second host (section 2.2).
 - **Q-S6** `srv-a` on `pve-a`, `srv-b` and the telemetry VM on `pve-b`, `srv-c` on `pve-c`.
-  **Only `pve-b` runs NUT** (standalone, `upsd` on localhost only; at low battery it shuts the
-  host down, and Proxmox stops the guests within their timeouts). `pve-a` and `pve-c` have no NUT
-  at all: on power loss `srv-a` and `srv-c` stop uncleanly. Guest shutdown timeouts: `srv-a`
+  **Only `pve-b` runs NUT** (standalone, `upsd` on localhost only). Correction of Dec 24: it only
+  monitored and would not have shut `pve-b` down. `pve-a` and `pve-c` had no NUT at all, so on power
+  loss all three servers would have stopped uncleanly. Fixed on Dec 24 (section 4.7.1). Guest shutdown timeouts: `srv-a`
   240 s, `srv-b` 240 s, telemetry VM 180 s, `srv-c` not set (180 s default, equal to its in-guest
   `TimeoutStopSec`, so no margin). The guests have no `upsc`, so the preflight UPS check could not
   pass on any server (fixed in `preflight.sh`, section 4.1; maintainer actions in section 2.2).
@@ -193,7 +193,7 @@ the maintainers move them to the treasury. The plan never signs with the treasur
 | Before Dec 22 | On `srv-c`'s `host.env`, set `UPS_OVERRIDE` (reason) because `pve-c` has no NUT yet. `preflight.sh` prints it as a WARN for Rehearsal 1 on `srv-c` only and refuses it after Dec 23 | R1 runs before NUT is on `pve-c`; R2 and the migration may not skip the UPS check (4.1) |
 | Dec 22 | Tell the bot's users, or point the bot at another server's :8585, while the R1 copy is taken | the bot reads `srv-c`'s node, which stops for the copy (Q-S7) |
 | Dec 23–31 | **Treasury transfer**, about 100,000 CMU, from the genesis allocation | before the R2 copy, so R2 rehearses the final balances; never after the freeze |
-| Before Jan 1 | **NUT on `pve-a` and `pve-c`**. On each of the three Proxmox hosts, `upsd` listens on the LAN for its guest (today `pve-b`'s answers on localhost only). Each guest gets the NUT client only (`nut-client`) and `UPS_NAME=<ups>@<its Proxmox host>` in `host.env`. Then remove `srv-c`'s `UPS_OVERRIDE` | UPS clean shutdown is required on all three (4.6.1); preflight reads the UPS over the network (4.1) |
+| ~~Before Jan 1~~ **done Dec 24** | **NUT on all three Proxmox hosts**, as built in section 4.7.1: one UPS and one `upsd`, on `pve-b`. Each guest has the NUT client only (`nut-client`) and `UPS_NAME=<ups>@<pve-b>` in `host.env`. `srv-c`'s `UPS_OVERRIDE` is removed | UPS clean shutdown is required on all three (4.6.1); preflight reads the UPS over the network (4.1) |
 | Before Jan 1 | `srv-c`: Proxmox shutdown timeout 240 s (as `srv-a`, `srv-b`) and start at boot. `srv-a`: enable the guest agent | clean stop and restart after boot (4.7 items 1 and 5) |
 | Before Jan 5 | Choose a second host for `srv-b`'s archive (for example `srv-a`) | the telemetry VM shares `srv-b`'s Proxmox host (Q-S5) |
 | **Before Jan 5** | **Raise `srv-b`'s memory to at least 8 GiB** (Proxmox container memory) | Lighthouse `--supernode` on 6 GiB is too tight (D16) |
@@ -238,8 +238,8 @@ writes a timestamped log line `step=<name> start/end duration_s=` so Rehearsal 2
   state from `HOST_NTP` in `host.env`, read there by a maintainer less than 24 h before;
 - free disk ≥ 2.5 × datadir size;
 - the expected geth versions, and PM2/systemd state;
-- UPS: `upsc <ups>@<Proxmox host>` (`UPS_NAME`) reads the host's NUT server over the network and
-  reports on line; the guest needs only the NUT client. The guest has a shutdown timeout ≥ the
+- UPS: `upsc <ups>@<pve-b>` (`UPS_NAME`, the same on all three servers) reads the one NUT server over
+  the network (section 4.7.1) and reports on line; the guest needs only the NUT client. The guest has a shutdown timeout ≥ the
   measured clean stop time. Required on all three servers (section 4.6.1). The one exception is
   `UPS_OVERRIDE` in `host.env`: printed as a WARN, accepted only on `srv-c` for Rehearsal 1 (until
   Dec 23), refused for Rehearsal 2 and the migration;
@@ -637,8 +637,7 @@ leaves exactly 2/3.
 Consequences in this plan (R22):
 
 - UPS/NUT clean shutdown and the alerts of section 4.7 are **required on all three servers**.
-  `preflight.sh` refuses to start the stack without them. On Dec 17 only `pve-b` had NUT (Q-S6,
-  section 2.2).
+  `preflight.sh` refuses to start the stack without them. NUT as built: section 4.7.1.
 - Each server carries 21 validators, so no server is special. `srv-c` sits on the host with the
   shared HDD and is the most likely to be slow; its disk alerts matter as much as the others'.
 - Maintenance runs on one server at a time, only while the other two are healthy (all their
@@ -652,8 +651,8 @@ Consequences in this plan (R22):
 
 Required on `srv-a`, `srv-b` and `srv-c` (section 4.6.1):
 
-1. **Clean stop on power loss.** Only `pve-b`'s NUT shuts its guests down today; `pve-a` and
-   `pve-c` have no NUT (Q-S6), so it is added there (section 2.2). The plan also adds: guest shutdown timeout ≥ measured clean-stop time of EL + beacon node (R1 measures it);
+1. **Clean stop on power loss.** NUT shuts all three Proxmox hosts and their guests down (section 4.7.1).
+   **They do not power on again by themselves.** The plan also adds: guest shutdown timeout ≥ measured clean-stop time of EL + beacon node (R1 measures it);
    `TimeoutStopSec` on the units ≥ that; VMs have the guest agent. R1 tests a `shutdown` of the
    rehearsal stack and checks that geth logs a clean stop and restarts at its head.
 2. **Two independent synced ELs** at least: every validating server runs its own geth, peered with
@@ -691,6 +690,33 @@ Required on `srv-a`, `srv-b` and `srv-c` (section 4.6.1):
    Check per server: `/eth/v1/node/identity` lists `/ip4/<host IP>/tcp/<port>` and
    `/ip4/<host IP>/udp/<port>`, and `/lighthouse/custody/info` shows `custody_group_count` 128
    and `earliest_custodied_data_column_slot` not after the first slot of `E`+2 (Fulu). `BOOTNODE_ENR` lists all three beacon ENRs.
+
+#### 4.7.1 UPS and NUT as built (Dec 24)
+
+One UPS feeds all three Proxmox hosts. Its cable goes to `pve-b`, so `pve-b` runs the only NUT server (primary), and
+`pve-a` and `pve-c` are its clients (secondaries). The maintainers set this up by hand on the hosts; no script of this
+repository changes it.
+
+| On battery | What happens |
+|---|---|
+| under 5 minutes | nothing; power back cancels the timers |
+| 5 minutes | `pve-a` and `pve-c` shut down, with `srv-a` and `srv-c`. `pve-c` stops `srv-c` first (up to 240 s), then its other guests |
+| 21 minutes | `pve-b` shuts down, with `srv-b` and the telemetry VM |
+| low battery, at any time | all three shut down at once |
+
+- Each server has 240 s to stop (Proxmox shutdown timeout, `GUEST_SHUTDOWN_TIMEOUT_S`).
+- The guests have the NUT client only to read the UPS state for `preflight.sh`. They do not shut down by themselves. The NUT
+  port on `pve-b` is open only to the two other hosts and the three servers.
+- **After 5 minutes on battery the chain loses finality:** only `srv-b`'s 21 of 63 validators are left. After 21 minutes it
+  stops. It goes on when at least two servers are back.
+- **The hosts must be powered on by hand after a UPS shutdown.** NUT does not cut the UPS output, so a host does not see
+  the power come back and stays off. Runbook: "After a power loss" in `mainnet/README.md`.
+- While `pve-b` is off, no server can read the UPS, and `preflight.sh` fails there.
+- The older monitor-only UPS configuration of the telemetry setup must not be installed again: it would undo this.
+
+Tested on Dec 24 with a simulated UPS and commands that only log: a short outage (cancelled), a long one, and low battery.
+`preflight.sh` reads the UPS on all three servers. **Not tested:** a real shutdown through NUT, how long `pve-c` with its many
+guests really needs, and the battery time (about 37 minutes is the UPS's own estimate).
 
 ### 4.8 Gateways, explorer, bot, telemetry (item 8)
 
@@ -863,7 +889,19 @@ Rehearsal 1 (Dec 22) gates:
 | G9 | a fresh node syncs the whole chain from the rehearsal node (checkpoint + EL backfill), as later servers will | ship datadir copies to new servers |
 | G10 | read-only node: reads answer at `N`; sends refused by `--rpc.txfeecap`; no peers | fix the node flags before Jan 5 |
 | G11 | stop one 21-validator client: finality holds with the other 42 attesting (exactly 2/3); then disable one more validator in a running client (Lighthouse VC API, `enabled: false`): finality stops; re-enable and restart: finality resumes | if finality does not hold at 42/63, the margin of section 4.6.1 is wrong: stop and re-plan the count before any real deposit |
-| G12 | after `E`+2 (Osaka): an outside keyless Nimbus (no validator keys, the rehearsal `config.yaml` and `genesis.ssz`) syncs to the head from a recent finalized checkpoint (`--external-beacon-api-url` + `--trusted-block-root`, as the app does), peering only through the rehearsal beacon nodes' ENRs. The rehearsal beacons run with the section 4.7 item 7 flags; `/lighthouse/custody/info` shows 128 groups from the first slot of `E`+2 or earlier (columns exist only from Fulu on). For this gate only, the rehearsal P2P firewall lets in the one maintainer test machine, never `srv-a`/`srv-b`; the rule is removed afterwards and checked by `rehearsal-wipe.sh --verify` | fix the beacon flags or firewall and re-run before R2; production must not relaunch with app full mode unable to sync |
+| G12 | after `E`+2 (Osaka), **with a finalized epoch of 256 or later and at least 14 hours after genesis** (the 14 h rule below): an outside keyless Nimbus (no validator keys, the rehearsal `config.yaml` and `genesis.ssz`) syncs to the head from a recent finalized checkpoint (`--external-beacon-api-url` + `--trusted-block-root`, as the app does), peering only through the rehearsal beacon nodes' ENRs. The rehearsal beacons run with the section 4.7 item 7 flags; `/lighthouse/custody/info` shows 128 groups from the first slot of `E`+2 or earlier (columns exist only from Fulu on). For this gate only, the rehearsal P2P firewall lets in the one maintainer test machine, never `srv-a`/`srv-b`; the rule is removed afterwards and checked by `rehearsal-wipe.sh --verify` | fix the beacon flags or firewall and re-run before R2; production must not relaunch with app full mode unable to sync |
+
+**The 14 h rule of G12** (found in Rehearsal 1, enforced by `g12-window.sh open`). A Nimbus that starts from a
+checkpoint asks for the best light client update of that checkpoint's sync committee period (256 epochs). For the first
+period Lighthouse v8.3.3 serves an update from slot 1 that Nimbus v26.11.2 refuses, and Nimbus exits. The finalized
+checkpoint must therefore be in the second period. Epoch 256 starts 13 h 39 min after genesis and is finalized two
+epochs later, at about 13 h 46 min, or later when finality was interrupted. So the gate has both conditions: finalized
+epoch ≥ 256, and 14 hours since genesis. Rehearsal 1 failed G12 before that time and passed it after.
+
+- Rehearsal 2: the stack must run for 14 hours between steps 13 and 17. Plan that wait into the three days.
+- A new genesis (`rehearsal-wipe.sh --rewind`) starts the 14 hours again.
+- Production: an app in full mode cannot start from a checkpoint in the first 14 hours after the genesis either. The relaunch
+  comes days later, so no user meets this.
 
 Rehearsal 2 (Jan 1–3, fallback Jan 3–4) runs the final scripts end to end in the production order,
 every step timed. Its fresh copy contains the real deposit contract (R6) and no real deposit.
@@ -888,7 +926,7 @@ R2 also dry-runs freeze steps 3–5 (section 4.2) on `srv-a`, `srv-b` and `srv-c
 - Each alert fires once and clears once. The disk-stall limit fits `srv-c`'s shared disk, over a run through
   07:00-08:15 WIB.
 - `p2p-fw.sh --pos` works with the real users, and `remove` opens the ports.
-- G9 back to slot 0, G11 with the memory use while there is no finality, and G12 at least 14 hours after genesis. All 63 deposits
+- G9 back to slot 0, G11 with the memory use while there is no finality, and G12 under its 14 h rule (above). All 63 deposits
   go through in one pass. The peak memory of one server's stack is known (Rehearsal 1: 4.03 GiB).
 
 It cannot confirm three servers over the real network, or Docker on `srv-b`. Those are first seen in the private window,
@@ -979,8 +1017,8 @@ Still open:
 - **O3** First follow-up after the relaunch: a fourth validating server (host, date, funding of
   its deposits), so one server down no longer leaves the chain without a spare.
 - **O4** ~~`preflight.sh` NTP on an LXC and UPS from the guest~~: fixed before R1 (D18, section
-  4.1). Open on the maintainers' side: NUT, `upsd` on the LAN and `nut-client` in the guests
-  (section 2.2).
+  4.1). ~~NUT, `upsd` on the LAN and `nut-client` in the guests~~: built on Dec 24 (section 4.7.1). Open: what
+  that section lists as not tested.
 - **O5** ~~`freeze.sh`: the peer check and the etherbase check of freeze steps 3–5 (D17)~~: written
   (`freeze.sh --production`, `host/p2p-fw.sh`). Open: their read-only dry run on the production
   servers, before R2.
