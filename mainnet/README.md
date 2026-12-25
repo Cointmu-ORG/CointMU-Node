@@ -131,6 +131,14 @@ After step 13, `host/pos-units.sh --rehearsal adopt` hands the containers to the
 `r-c`), and `host/pos-units.sh alert r-a` turns the alert on. What Rehearsal 2 must confirm is in plan section 5.
 `rehearsal-wipe.sh` removes the units again, and the alert's flags with them.
 
+After `adopt`, the peers connect within 1 to 3 minutes (Rehearsal 2): the units start without them, and
+`cointmu-peers@<instance>.timer` adds them every minute. Until then the alert reports missing peers. The same timer adds
+them again after a restart.
+
+While its unit is enabled, never stop or start a container with `docker` alone: systemd starts it again, or loses track of
+it. Use `systemctl stop|start cointmu-<geth|bn|vc>@<instance>`. G11 (`rehearsal-margin.sh`) and G12 (`g12-window.sh`) do so
+themselves; while the G12 window is open, `bn-b` runs outside its unit and `close` hands it back.
+
 The gateway: `host/tls-gateway.sh --rehearsal init`, then `--rehearsal start` puts it in front of pair 1 on loopback.
 `devnet/scripts/check-proxy.sh https://127.0.0.1:18689 <pin> https://127.0.0.1:18688` with `CHAIN_ID_HEX=0x778` checks it;
 the pin is the first line of `tls/pins.txt` in the rehearsal's secrets directory.

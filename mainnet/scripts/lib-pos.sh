@@ -68,6 +68,18 @@ pos_running() { [[ "$(docker inspect -f '{{.State.Running}}' "$(pos_name "$1")" 
 # pos_owner <role> : uid:gid of the role's user.
 pos_owner() { local var="pos_$1_user"; printf '%s:%s' "$(id -u "${!var}")" "$(id -g "${!var}")"; }
 
+# pos_unit <role> : the role's systemd unit.
+pos_unit() { echo "cointmu-$1@$pos_instance.service"; }
+pos_unit_enabled() { systemctl is-enabled --quiet "$(pos_unit "$1")" 2> /dev/null; }
+
+# pos_service <stop|start> <role> : through the unit where there is one, else the rehearsal's plain
+# container. Never docker alone: a unit starts its container again, or loses track of it.
+pos_service() {
+  if pos_unit_enabled "$2"; then run systemctl "$1" "$(pos_unit "$2")"
+  elif [[ "$1" == stop ]]; then run docker stop -t "$EL_STOP_SECONDS" "$(pos_name "$2")" > /dev/null
+  else run docker start "$(pos_name "$2")" > /dev/null; fi
+}
+
 # own_mesh_ip : this server's address in MESH_SERVERS, the one the other servers know.
 own_mesh_ip() {
   local address own

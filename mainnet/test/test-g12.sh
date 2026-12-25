@@ -75,6 +75,19 @@ case "$1" in
   stop) name="${*: -1}"; sed -i "/^$name\$/d" "$d/running" ;;
 esac
 EOF
+# systemctl: a unit is enabled when $STUB_DIR/units has it; bn-b's starts the container on loopback.
+cat > "$work/bin/systemctl" << 'EOF'
+#!/usr/bin/env bash
+d="$STUB_DIR" unit="${*: -1}"
+[[ "$1" != is-enabled ]] || { grep -qxF -- "$unit" "$d/units" 2> /dev/null; exit; }
+echo "systemctl $*" >> "$d/calls"
+[[ "$unit" == cointmu-bn@r-b.service ]] || exit 0
+sed -i '/^cmu-r1-bn-b$/d' "$d/running"
+if [[ "$1" == start ]]; then
+  echo cmu-r1-bn-b >> "$d/running"
+  echo "unit --listen-address 127.0.0.1 --disable-discovery --enr-address 127.0.0.1" > "$d/args.cmu-r1-bn-b"
+fi
+EOF
 cat > "$work/bin/ip" << EOF
 #!/usr/bin/env bash
 case "\$*" in
@@ -232,6 +245,34 @@ expect "close can be repeated" 0 "isolation re-checked" g12 close
 [[ ! -e "$work/g12.tgz" && ! -e "$work/rehearsal/state/g12.open" ]] && echo "ok   bundle and marker removed" ||
   { echo "FAIL bundle or marker left"; failures=$((failures + 1)); }
 expect "check refuses when closed" 1 "not open" g12 check
+
+# ---- G11 and G12 while systemd units run the containers (Rehearsal 2) ------------------------------
+echo cointmu-bn@r-b.service > "$work/docker/units"
+unit_calls() { grep -E '^systemctl|^run -d' "$work/docker/calls" | cut -d' ' -f1-4; }
+: > "$work/docker/calls"
+expect "open with a unit" 0 "G12 window OPEN" g12 open
+expect "  stops the unit, then runs bn-b as a plain container" 0 "" \
+  same "$(unit_calls | paste -sd';')" "systemctl stop cointmu-bn@r-b.service;run -d --name cmu-r1-bn-b"
+expect "  on the host's address" 0 "--listen-address 0.0.0.0 --enr-address $HOST_IP" bn2_args
+: > "$work/docker/calls"
+expect "close with a unit" 0 "isolation re-checked" g12 close
+expect "  gives bn-b back to its unit" 0 "" \
+  same "$(unit_calls | paste -sd';')" "systemctl stop cointmu-bn@r-b.service;systemctl start cointmu-bn@r-b.service"
+expect "  on loopback" 0 "^unit --listen-address 127.0.0.1" bn2_args
+# service_call <stop|start> : what pos_service does for keys c, as G11 uses it.
+service_call() {
+  : > "$work/docker/calls"
+  (source "$mainnet/scripts/lib.sh" && source "$mainnet/scripts/lib-pos.sh" && pos_load r-c && pos_service "$1" vc) && cat "$work/docker/calls"
+}
+echo cointmu-vc@r-c.service > "$work/docker/units"
+for action in stop start; do
+  expect "$action vc-c through its unit" 0 "^systemctl $action cointmu-vc@r-c.service$" service_call "$action"
+  expect "  and not with docker" 1 "" grep -E "^$action " "$work/docker/calls"
+done
+rm "$work/docker/units"
+expect "stop vc-c without a unit" 0 "^stop -t [0-9]+ cmu-r1-vc-c$" service_call stop
+expect "start vc-c without a unit" 0 "^start cmu-r1-vc-c$" service_call start
+expect "G11 never calls docker by itself" 1 "" grep -nE 'docker (stop|start|run)' "$mainnet/scripts/rehearsal-margin.sh"
 
 # ---- the production user's PM2 (nvm: node is on no default PATH) -----------------------------------
 printf '#!/usr/bin/env fake-node\n' > "$work/pm2-bin/pm2"
