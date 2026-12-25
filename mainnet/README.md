@@ -309,7 +309,8 @@ and when it has never started although genesis is past. Reboots and the timer do
 3. Only when the keys run nowhere else: `host/pos-vc.sh mainnet release <reason>`, then
    `systemctl start cointmu-vc@mainnet`.
 
-**The slashing DB is never deleted, replaced or started empty.** `allow-init` is only for keys that have never signed.
+**The slashing DB is never deleted, replaced or started empty.** `allow-init` is only for keys that have never signed. The one
+exception is a [second attempt after a rollback](#a-second-attempt-after-a-rollback), on new fork versions.
 
 - Moving keys to another machine: stop the client, `pos-vc.sh mainnet hold <reason>`, export the EIP-3076 file, import it on the
   target, delete the keys on the source, then start the target.
@@ -404,7 +405,7 @@ server starts the next one.** The 2,016 CMU of the deposits stay locked. All com
 | 6 | `pin-file` | refuses until 12 blocks are on top of `N`+1. Copy the three `pin-<server>.json` files to every server |
 | 7 | `pin <the three files>` | both geth run with `--eth.requiredblocks <N+1>=<hash>` and drop every peer on another fork |
 | 8 | `nonces --signed <file>... <the three pos-txs files>` | no transaction of the PoS chain can be sent again on PoW (below) |
-| 9 | `open` | both firewalls off, :8585 as before the freeze, the read-only node gone, the records in `rolled-back-<time>` |
+| 9 | `open` | both firewalls off, :8585 as before the freeze, the read-only node gone, the records in `rolled-back-<time>`, the PoS stack in `/var/lib/cointmu-pos.rolled-back-<time>` |
 
 After step 9 turn the keyless guard's cron on again (plan 4.5.1), start the node alerts again and announce it.
 
@@ -419,8 +420,27 @@ sign and send those (next section), then run step 8 again. The step refuses when
 **A server whose geth 1.17 does not answer** in step 2: start it again, or use `--pos-txs-unreadable`. At least one of the three
 lists must be readable.
 
-**A second freeze after a rollback** starts from `freeze.sh --production check` again. `backup.sh create` needs another `--out`,
-because it never overwrites the first backup. Read open item O8 of the plan first: the old slashing DBs still apply.
+### A second attempt after a rollback
+
+Step 9 set the first PoS stack aside on every server, as `/var/lib/cointmu-pos.rolled-back-<time>`: its data, its slashing
+DB with the daily copies, and the last logs. The keys stay where they were created, and the 63 deposits stay valid.
+
+The same 63 validators give the same `genesis_validators_root`, and the epochs start at 0 again. With the old fork versions, a
+signature of the first attempt would count on the second chain, as a vote or as evidence for slashing. With new ones it
+does not, so the second attempt may start with new slashing DBs.
+
+1. **Rehearse it on `srv-c` first** with the rehearsal keys. No rehearsal has run a second attempt yet.
+2. In `config/fork-schedule.env`, give `ALTAIR` to `FULU` six new values that were never used (for example
+   `0x19120101` to `0x19120106`), by pull request. **`GENESIS_FORK_VERSION` never changes:** the deposits are signed with it.
+   Set the new `E_WINDOW_START` and `E_WINDOW_END`. All three servers use that commit.
+3. Freeze again from `freeze.sh --production check`. `backup.sh create` needs `--out <a new directory>`, because it never
+   overwrites the first backup; give the same directory to `restore-test` and to `upgrade-el.sh --backup`.
+4. Render with `render-chain-config.sh ... --force`. `upgrade-el.sh` refuses fork versions that the first attempt signed with,
+   and a changed `GENESIS_FORK_VERSION`.
+5. Go on with the PoS stack runbook. The beacon nodes have new network keys, so exchange the identity files again.
+
+**Never start anything from the directory that was set aside, and never delete its `vc` directory.** Its `geth` directory may
+go when the disk needs the space.
 
 ## Real 1912: signing in an offline batch
 

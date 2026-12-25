@@ -17,7 +17,7 @@
 #               refuses until every sender of a PoS transaction, mined, pending or only signed, has used
 #               its nonces on PoW: both chains have id 1912, so it could be sent again there. Writes
 #               the unsigned self-transactions for that. Sends nothing
-#   open        P2P and RPC open again; the records of this attempt move to rolled-back-<time>
+#   open        P2P and RPC open again; the records and the PoS stack of this attempt move to *rolled-back-<time>
 #   rollback.sh [--dry-run] --rehearsal   srv-c's isolated copy (rollback-rehearsal.sh)
 set -euo pipefail
 if [[ " $* " == *" --rehearsal "* ]]; then exec "$(dirname "$0")/rollback-rehearsal.sh" "$@"; fi
@@ -222,11 +222,12 @@ archive_records() {
 }
 
 do_open() {
-  if ((DRY_RUN)); then log "DRY-RUN: remove both P2P firewalls, restore the RPC front, remove the read-only node, archive the records"; return; fi
+  if ((DRY_RUN)); then log "DRY-RUN: remove both P2P firewalls, restore the RPC front, remove the read-only node, set the PoS stack aside, archive the records"; return; fi
   "$MAINNET_DIR/host/p2p-fw.sh" remove
   "$MAINNET_DIR/host/p2p-fw.sh" --pos remove
   "$MAINNET_DIR/host/gateway.sh" restore
   if [[ -e "$READONLY_DIR" ]]; then "$MAINNET_DIR/scripts/readonly-node.sh" --production --remove; fi
+  set_pos_stack_aside
   archive_records
   log "PoW 1912 is open again. Turn the keyless guard on again (plan 4.5.1)"
 }

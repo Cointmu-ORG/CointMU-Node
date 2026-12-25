@@ -16,6 +16,8 @@ readonly CONTRACTS="$mainnet/contracts/system-contracts.json"
 sed -i "s#^readonly POS_UNIT_FILE=.*#readonly POS_UNIT_FILE=$work/pos-unit#" "$patched/scripts/rollback.sh"
 sed -i 's/ && EUID != 0//; s/if ((DRY_RUN)); then return; fi # cannot become PROD_USER$//' "$patched/scripts/rollback.sh" # runuser is a stub
 sed -i -e "s#^POS_DIR=.*#POS_DIR=$work/pos#" -e "s#^POS_GETH_HTTP_PORT=.*#POS_GETH_HTTP_PORT=$port2#" "$work/config/pos.env"
+sed -i -e "s#^readonly ALERT_DIR=.*#readonly ALERT_DIR=$work/alert#" "$patched/scripts/lib-rollback.sh"
+sed -i "s#^readonly MAINNET_SECRETS_DIR=.*#readonly MAINNET_SECRETS_DIR=$work/secrets#" "$patched/scripts/lib.sh"
 for name in pos-vc tls-gateway; do
   printf '#!/usr/bin/env bash\necho "%s $*" >> "%s/calls"\n' "$name" "$work" > "$patched/host/$name.sh"
 done
@@ -177,6 +179,9 @@ expect "the rest of the script stays" 0 "^4$" bash -c "wc -l < '$prod/start-coin
 expect "with its mode" 0 "^750$" stat -c %a "$prod/start-cointmu-miner.sh"
 expect "pin again adds it once" 0 "has the pin already" pin
 expect "once" 0 "^1$" grep -o requiredblocks -c "$prod/start-cointmu-node.sh"
+sed -i -E 's/(--eth.requiredblocks) 11=0x0+b/\1 7=0xabc/' "$prod"/start-cointmu-*.sh
+expect "a second rollback" 0 "drop every peer with another block 11" pin
+expect "keeps the pin of the first one" 0 "^exec nice -n 10 geth --eth.requiredblocks 11=0x0{62}0b,7=0xabc \\\\$" cat "$prod/start-cointmu-node.sh"
 
 # ---- nonces ------------------------------------------------------------------------------------------
 for label in srv-b srv-c; do printf '{"server": "%s", "after": 10, "head": null, "transactions": null}\n' "$label" > "$work/txs-$label.json"; done
@@ -241,12 +246,35 @@ expect "nor to the read-only node" 1 "would show users the old chain" gateway re
 expect "maintenance still works" 0 "RPC front: maintenance" gateway maintenance
 rm -r "$state"; mv "$work/state.keep" "$state"; cp "$work/nginx-site.first" "$state/gateway-original.conf"
 
+# The PoS stack of the first attempt, as stop-pos leaves it: a stopped container, data, a raised alert.
+mkdir -p "$work/pos/vc" "$work/pos/state" "$work/secrets/slashing-backup" "$work/alert"
+touch "$work/pos/vc/.started" "$work/secrets/slashing-backup/mainnet-1.sqlite" "$work/alert/active.head" "$work/alert/head"
+stub "$work/bin/docker" << EOF
+#!/usr/bin/env bash
+case "\$1 \$2" in
+  "ps -a") cat "$work/docker/stopped" ;;
+  ps*) cat "$work/docker/running" 2> /dev/null || true ;;
+  logs*) echo "log of \$2" ;;
+  rm*) sed -i "/^\$2\$/d" "$work/docker/stopped" ;;
+esac
+EOF
+echo cmu-pos-vc | tee "$work/docker/stopped" > "$work/docker/running"
+expect "open refuses while a PoS container runs" 1 "still running: cmu-pos-vc" rollback open
+rm "$work/docker/running"
+aside() { ls -d "$work"/pos.rolled-back-*/"$1"; }
+
 : > "$work/fw-calls"
 expect "open" 0 "PoW 1912 is open again" rollback open
 expect "both firewalls are removed" 0 "^p2p-fw remove,p2p-fw --pos remove,$" bash -c "tr '\n' ',' < '$work/fw-calls'"
 expect "the front is the first file" 0 "" cmp "$work/nginx-site" "$work/nginx-site.first"
 expect "the records are archived" 0 "" bash -c "ls '$state'/rolled-back-*/{freeze.json,freeze-steps/stop,rollback-steps/nonces,pos-txs-srv-a.json}"
 expect "a second freeze starts clean" 0 "" absent "$state/freeze.json"
+expect "a second PoS stack too" 0 "" absent "$work/pos"
+expect "the slashing DB of the first is kept" 0 "" aside vc/.started
+expect "with its copies" 0 "" aside slashing-backup/mainnet-1.sqlite
+expect "and the last log" 0 "log of cmu-pos-vc" bash -c "cat '$work'/pos.rolled-back-*/logs/cmu-pos-vc.log"
+expect "its container is gone: it would hold the next first start" 0 "" test ! -s "$work/docker/stopped"
+expect "the alert can speak again" 0 "" absent "$work/alert/active.head"
 
 ((failures == 0)) || { echo "$failures failed"; exit 1; }
 echo "all passed"

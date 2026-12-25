@@ -239,6 +239,23 @@ mkdir -p "$work/backup"; echo data > "$work/backup/a"; (cd "$work/backup" && sha
 expect "upgrade-el refuses a backup that does not verify" 1 "verify-backup failed" upgrade --backup "$work/backup"
 echo '{}' > "$pos/chain-config/genesis.json"
 expect "start refuses a datadir that was not upgraded for this genesis" 1 "not upgraded for this genesis.json" start nodes
+# After a rollback: the first attempt signed, so the second needs other fork versions (plan O8).
+cp -R "$pos/chain-config" "$work/chain-config.keep"
+mkdir -p "$patched/chain-config" "$pos.rolled-back-1/vc" "$pos.rolled-back-1/chain-config"
+sed -n 's/^\([A-Z]*_FORK_VERSION\)=/\1: /p' "$work/config/fork-schedule.env" > "$patched/chain-config/config.yaml"
+cp "$patched/chain-config/config.yaml" "$pos.rolled-back-1/chain-config/"
+echo '{}' > "$patched/chain-config/genesis.json"; echo ssz > "$patched/chain-config/genesis.ssz"
+render_pins() { (cd "$patched/chain-config" && sha256sum genesis.json config.yaml genesis.ssz > pins.txt); }
+chain_config() { bash -euc 'cd "$1"; for lib in lib lib-pos lib-pos-host; do source "$lib.sh"; [[ "$lib" != lib-pos ]] || pos_load mainnet; done; install_chain_config' _ "$patched/scripts"; }
+render_pins
+expect "a rollback before any signature needs no new fork versions" 0 "" chain_config
+touch "$pos.rolled-back-1/vc/.started"
+expect "a second attempt refuses the fork versions of the first" 1 "BELLATRIX_FORK_VERSION 0x19120002 was used before" chain_config
+sed -i 's/: 0x191200/: 0x191201/' "$patched/chain-config/config.yaml"; render_pins
+expect "and another GENESIS_FORK_VERSION, which the deposits are signed with" 1 "GENESIS_FORK_VERSION changed" chain_config
+sed -i 's/^GENESIS_FORK_VERSION: .*/GENESIS_FORK_VERSION: 0x19120000/' "$patched/chain-config/config.yaml"; render_pins
+expect "it takes new ones" 0 "" chain_config
+rm -r "$pos.rolled-back-1" "$patched/chain-config" "$pos/chain-config"; mv "$work/chain-config.keep" "$pos/chain-config"
 touch "$pos/vc/.started"
 expect "upgrade-el never goes back to N after the validators have started" 1 "never made again from N" upgrade
 rm "$pos/vc/.started"
