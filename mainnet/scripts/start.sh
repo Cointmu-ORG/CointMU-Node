@@ -100,7 +100,7 @@ start_el() {
     -v "$REHEARSAL_SECRETS_DIR/jwt.hex:/secrets/jwt.hex:ro" -- \
     --datadir /data --networkid 1912 --syncmode full --history.chain all \
     --nodiscover --maxpeers 2 --netrestrict 127.0.0.1/32 --nat extip:127.0.0.1 --port "$p2p" \
-    --http --http.addr 127.0.0.1 --http.port "$http" --http.api eth,net,web3,txpool \
+    --http --http.addr 127.0.0.1 --http.port "$http" --http.api eth,net,web3 \
     --rpc.allow-unprotected-txs \
     --authrpc.addr 127.0.0.1 --authrpc.port "$auth" --authrpc.jwtsecret /secrets/jwt.hex
   ((DRY_RUN)) || wait_until "$WAIT_SECONDS" "$POLL_SECONDS" "$name at N=$n" el_at_n "$http"

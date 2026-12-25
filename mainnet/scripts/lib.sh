@@ -371,6 +371,8 @@ to_block_tag() { [[ "$1" == latest ]] && echo latest || printf '0x%x' "$1"; }
 readonly MAINNET_SECRETS_DIR=/var/lib/cointmu-mainnet-secrets
 readonly MAINNET_STATE_DIR=/var/lib/cointmu-mainnet
 readonly MAINNET_LOG_DIR=/var/log/cointmu-mainnet
+# Written by `gateway.sh pos --relaunch`: users' transactions reach the PoS chain, so no rollback any more.
+readonly RELAUNCH_MARKER="$MAINNET_STATE_DIR/relaunched"
 readonly DEVNET_CONFIG_TEMPLATE="$MAINNET_DIR/../devnet/chain-config/config.yaml"
 readonly FORK_NAMES=(GENESIS ALTAIR BELLATRIX CAPELLA DENEB ELECTRA FULU)
 

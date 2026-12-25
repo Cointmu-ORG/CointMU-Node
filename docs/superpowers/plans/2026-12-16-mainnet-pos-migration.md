@@ -694,22 +694,27 @@ Required on `srv-a`, `srv-b` and `srv-c` (section 4.6.1):
 
 ### 4.8 Gateways, explorer, bot, telemetry (item 8)
 
-- Each public server gets the devnet pattern: a TLS front for JSON-RPC and a read-only beacon API
-  proxy (`devnet/nginx/beacon-location.inc`). The certificate key is created on the server; the
-  script prints the SPKI pin (base64 SHA-256). Pins and gateway addresses go into the app build
-  secrets (`gatewayEndpoints.ts` is generated at build), never into a tracked file.
+- Each server gets the devnet pattern: a TLS front for JSON-RPC (port 8688) and a read-only beacon API
+  proxy (8689) in one nginx container (`host/tls-gateway.sh`). The keys are created on the server, with
+  a spare one. Pins (base64 SHA-256 of the SPKI) and gateway addresses go into the app build secrets
+  (`gatewayEndpoints.ts` is generated at build), never into a tracked file or a log. Clients: before the
+  relaunch the three servers and `GATEWAY_CLIENTS`, afterwards the clients that the :8585 site allows.
 - The legacy plain-HTTP RPC (nginx :8585 on each server; used by the mobile app, the bot and CLI
   users with a saved server URL, Q-S2) stays at that address. It is read-only from the isolated
-  node (section 4.2.1) from Jan 5 to the relaunch, then served by geth 1.17 with writes back on.
-- Checks (`check-services.sh`):
-  - TLS handshake and SPKI pin per gateway;
-  - `eth_chainId = 0x778`;
-  - beacon `/eth/v1/beacon/genesis` = pinned genesis root and time;
+  node (section 4.2.1) from Jan 5 to the relaunch, then served by geth 1.17 with writes back on
+  (`gateway.sh pos --relaunch`). That command writes the marker that ends the rollback (section 4.10).
+- geth 1.17 serves only `eth`, `net` and `web3` over HTTP. `txpool` is off since PR 5: nothing used it, and
+  after the relaunch it would show every user's pending transactions.
+- Checks (`check-services.sh server` on each server, `client` from an allowed machine):
+  - TLS handshake, SPKI pin and allowlist per gateway;
+  - `eth_chainId = 0x778`, and PoS blocks on top of `N`;
+  - beacon `/eth/v1/beacon/genesis` = pinned genesis root and time; the same finalized root on all three;
+  - the telemetry collector points at the new RPC ports (the miner ports disappear).
+- By hand (list in `mainnet/README.md`):
   - the explorer indexes across `N` without a reorg error, and shows proposers (fee recipients)
     instead of miners;
   - the bot reads the head and has no mining feature left on;
-  - the telemetry collector points at the new RPC ports (the miner ports disappear), and Alloy
-    reads the new unit logs.
+  - Alloy reads the new unit logs.
 
 ### 4.9 Verification after relaunch (item 9)
 
@@ -742,23 +747,30 @@ Required on `srv-a`, `srv-b` and `srv-c` (section 4.6.1):
 
 ### 4.10 Rollback (item 10)
 
-`rollback.sh <server>`:
+`rollback.sh --production <step>`, on all three servers step by step (runbook in `mainnet/README.md`):
 
-1. Stop the validator client, beacon node and geth 1.17 (and disable their units).
-2. Move the 1.17 datadir aside (keep it for analysis).
-3. Restore the 1.10.26 archives (sha256 checked), binaries, start scripts and PM2 ecosystem files.
-4. Start the nodes, then the miners. Keep P2P open to the servers only until the server miners have
-   added blocks on top of `N`, then reopen it. Check the 1.10.26 flag that pins `N`'s hash
-   (`--eth.requiredblocks`) in R1 and use it.
-5. Point the gateways back at the restored nodes, stop and delete the isolated read node, then
-   announce.
+1. `check`, `stop-pos`: hold the validator client, list the PoS chain's transactions, stop the PoS stack and disable
+   its units. Its data and the slashing DBs stay for analysis.
+2. `restore`: verify the archive first, so that a good copy exists before geth 1.10.26 opens the original. Then check the
+   frozen datadirs at `N` without a network; the archive's chain data go in only when that fails.
+3. `start-node`, `start-miner`: behind the P2P firewall, with only the three servers as peers.
+4. `pin-file`, `pin`: once 12 blocks are on top of `N`+1, both geth on every server restart with
+   `--eth.requiredblocks <N+1>=<hash>`. Pinning `N` is not enough: an outside node that mined on after the freeze has the
+   same `N`. CI proves with a real geth 1.10.26 that a peer on such a fork is dropped.
+5. `nonces`: both chains have id 1912, so a transaction of the PoS chain can be sent again on PoW. Every sender of a
+   mined, pending or only signed transaction (all signed batches, the deposits included) must first use those nonces on
+   PoW with transactions to itself. A deposit sent again would lock 32 CMU.
+6. `open`: P2P open, :8585 back on the restored node, the read-only node deleted. Then announce.
+
+Rehearsal 2 runs `check --dry-run` on the three production servers, and `rollback.sh --rehearsal` on `srv-c`'s copy as the
+last step before the wipe.
 
 Rollback is lossless for users until the public relaunch, because until then only maintainer
 transactions (system-contract deploys) exist on the PoS chain. One cost stays: the 2,016 CMU of
 genesis deposits remain locked in the deposit contract on the PoW chain, which has no withdrawal
 path (R21). **Point of no return: the public relaunch (~Jan 24)**, when RPC writes come back,
 gateways accept user transactions and app 2.0 ships with the pins. After it, a rollback would drop
-users' PoS transactions and is not offered. Backups are kept until 30 days after relaunch.
+users' PoS transactions and is not offered: `rollback.sh` refuses once `gateway.sh pos --relaunch` ran. Backups are kept until 30 days after relaunch.
 
 ### 4.11 User communication (item 11)
 
@@ -977,6 +989,14 @@ Still open:
   enode. Turning discovery on is a decision for the relaunch.
 - **O7** Docker on `srv-b` (LXC): its installation, its access to Docker's servers and its 8 GiB of memory, before the
   freeze.
+- **O8** A second attempt after a rollback. `genesis_validators_root` is the hash of the genesis validators, so the
+  same 63 deposits give the same root. The slashing DBs of the first attempt then apply to the new chain, whose
+  epochs start at 0 again: the validator clients refuse to sign up to the highest epoch they signed before, and the
+  new chain does not finalize at first, or for as long as the first attempt ran. Deleting the DBs is not safe on its
+  own: with the same root and fork versions, the first attempt's attestations are valid evidence for slashing on the
+  second chain. To decide before a second attempt, and to rehearse on `srv-c` first. One option to check: new versions
+  for the forks that are active at genesis, with an unchanged `GENESIS_FORK_VERSION` (the deposits are signed with it),
+  and new slashing DBs.
 
 ## 8. Script layout (written Dec 19–21)
 
@@ -990,7 +1010,8 @@ mainnet/
   scripts/preflight.sh           4.1
   scripts/freeze.sh              4.2 steps 1-8 (freeze-production.sh)
   host/p2p-fw.sh                 4.2 step 3
-  host/gateway.sh                4.2 steps 2 and 9
+  host/gateway.sh                4.2 steps 2 and 9, 4.8 (pos --relaunch)
+  host/tls-gateway.sh, nginx/    4.8
   scripts/readonly-node.sh       4.2 step 9, 4.2.1
   scripts/check-readonly.sh      4.2.1
   scripts/backup.sh              4.2 steps 10-12
@@ -1005,7 +1026,7 @@ mainnet/
   scripts/move-e.sh              4.5 step 4
   scripts/verify.sh              4.9
   scripts/check-services.sh      4.8
-  scripts/rollback.sh            4.10
+  scripts/rollback.sh            4.10 (rollback-rehearsal.sh on srv-c)
   scripts/rehearsal-setup.sh     5 (isolation, copy, throwaway key)
   scripts/rehearsal-wipe.sh      5 (wipe after each rehearsal, --verify)
   host/pos-*.sh, host/units/     4.6, 4.7: systemd units, trusted peers, validator client hold, alerts

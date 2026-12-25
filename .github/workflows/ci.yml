@@ -105,6 +105,12 @@ jobs:
       - name: PoS stack, holds, alerts and moving E with stub docker and systemd (localhost only)
         run: mainnet/test/test-pos.sh
 
+      - name: Rollback to PoW, replay nonces and the relaunch marker with stub geth, PM2 and nginx (localhost only)
+        run: mainnet/test/test-rollback.sh
+
+      - name: TLS gateway in the pinned nginx image, and check-services.sh, against fakes (localhost only)
+        run: mainnet/test/test-gateway.sh
+
   pos-real-test:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -162,7 +168,7 @@ jobs:
           echo "$GETH110_SHA256  $RUNNER_TEMP/geth.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/geth.tar.gz" -C "$RUNNER_TEMP"
 
-      - name: Backup, restore test and read-only node with a real geth on a throwaway chain (no network)
+      - name: Backup, restore, rollback pin and read-only node with a real geth on a throwaway chain (no network)
         run: sudo env GETH110="$RUNNER_TEMP/$GETH110_BUILD/geth" mainnet/test/test-freeze.sh
 
   signer-test:

@@ -11,6 +11,7 @@ The scenario is read on every request, so a test can change it between runs:
    "beacon": {"<GET path with query>": <JSON reply>}}   (beacon API, GET and POST; 404 when absent)
 Beacon POST bodies go to the file "posts" next to the scenario, as "<path> <body>".
 Every method name goes to the file "methods" next to the scenario, so a test can prove what was not called.
+Replies are compact JSON, as geth and Lighthouse send them.
 Like a non-archive geth, it refuses state older than the last 128 blocks.
 """
 import http.server
@@ -75,8 +76,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with (SCENARIO.parent / "posts").open("a") as posts:
                 posts.write(f"{self.path} {body.decode()}\n")
             return self.do_GET()
-        request = json.loads(body)
+        requests = json.loads(body)
         scenario = json.loads(SCENARIO.read_text())
+        replies = [self.reply(scenario, request) for request in (requests if isinstance(requests, list) else [requests])]
+        out = json.dumps(replies if isinstance(requests, list) else replies[0], separators=(",", ":")).encode()
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(out)
+
+    @staticmethod
+    def reply(scenario: dict, request: dict) -> dict:
         with (SCENARIO.parent / "methods").open("a") as methods:
             methods.write(request["method"] + "\n")
         reply = {"jsonrpc": "2.0", "id": request["id"]}
@@ -89,17 +98,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 reply["result"] = answer(scenario, request["method"], request["params"])
             except KeyError as missing:
                 reply["error"] = {"code": -32601, "message": f"fake: no answer for {missing}"}
-        out = json.dumps(reply).encode()
-        self.send_response(200)
-        self.end_headers()
-        self.wfile.write(out)
+        return reply
 
     def do_GET(self) -> None:
         reply = json.loads(SCENARIO.read_text()).get("beacon", {}).get(self.path)
         self.send_response(200 if reply is not None else 404)
         self.end_headers()
         if reply is not None:
-            self.wfile.write(json.dumps(reply).encode())
+            self.wfile.write(json.dumps(reply, separators=(",", ":")).encode())
 
     def log_message(self, *args: object) -> None:
         pass

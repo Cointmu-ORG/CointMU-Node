@@ -20,10 +20,13 @@ source "$(dirname "$0")/lib.sh"
 readonly ARCHIVE_ROOT=/var/log/cointmu-rehearsal
 readonly UID_RECORD=/var/lib/cointmu-rehearsal/last-uid
 readonly STOP_TIMEOUT_SECONDS=180
-readonly POS_CONTAINERS=(vc-a vc-b vc-c bn-b bn el117-b el117 el117-check)
+readonly POS_CONTAINERS=(gateway vc-a vc-b vc-c bn-b bn el117-b el117 el117-check)
 readonly POS_PATHS=(vc-a vc-b vc-c bn-b bn el117-b el117-direct el117-import chain-config state/el117-datadir state/g11.txt
-  state/el117-b-datadir state/peers-a state/peers-b state/pos-a state/pos-b state/pos-c)
+  gateway state/el117-b-datadir state/peers-a state/peers-b state/pos-a state/pos-b state/pos-c)
 readonly POS_UNITS='cointmu-*@r-[abc].*'
+# host/pos-alert.sh: a flag that stays would keep the next rehearsal silent about a condition that is still on.
+readonly ALERT_DIRS=(/var/lib/cointmu-mainnet-alert-r-{a,b,c})
+readonly ALERT_CRONS=(/etc/cron.d/cointmu-rehearsal-alert-r-{a,b,c})
 readonly KEPT_GLOBS=('*.json' '*.txt' '*.yaml' '*.env' '*.sha256' 'deployer-nonce' 'deployer-tx.hash')
 
 mode="" restart_miner=0
@@ -80,8 +83,12 @@ adopted_units() { find /etc/systemd/system -path "*.wants/$POS_UNITS" -print -qu
 
 # Before the containers: a unit would start its container again.
 remove_units() {
-  [[ -n "$(adopted_units)" ]] || return 0
-  if ((DRY_RUN)); then "$MAINNET_DIR/host/pos-units.sh" --dry-run remove r-a r-b r-c; else "$MAINNET_DIR/host/pos-units.sh" remove r-a r-b r-c; fi
+  if [[ -n "$(adopted_units)" ]]; then
+    if ((DRY_RUN)); then "$MAINNET_DIR/host/pos-units.sh" --dry-run remove r-a r-b r-c; else "$MAINNET_DIR/host/pos-units.sh" remove r-a r-b r-c; fi
+  fi
+  # Also without units: the alert can run on its own. Its cron line first, or it would write a flag again.
+  run rm -f -- "${ALERT_CRONS[@]}"
+  run rm -rf --one-file-system -- "${ALERT_DIRS[@]}"
 }
 
 remove_containers() {
@@ -138,7 +145,7 @@ remove_pos() {
 verify() {
   local left=0 chain ipt uid found
   [[ -z "$(r_containers)" ]] || { log "LEFT: containers $(r_containers | tr '\n' ' ')"; left=1; }
-  for found in "$REHEARSAL_DIR" "$REHEARSAL_SECRETS_DIR" "$R_G12_BUNDLE"; do
+  for found in "$REHEARSAL_DIR" "$REHEARSAL_SECRETS_DIR" "$R_G12_BUNDLE" "${ALERT_CRONS[@]}" "${ALERT_DIRS[@]}"; do
     [[ ! -e "$found" ]] || { log "LEFT: $found"; left=1; }
   done
   [[ -z "$(adopted_units)" ]] || { log "LEFT: systemd units of the rehearsal"; left=1; }
@@ -155,7 +162,7 @@ verify() {
     [[ -z "$found" ]] || { log "LEFT: file of the rehearsal uid $uid: $found"; left=1; }
   fi
   ((left == 0)) || die "rehearsal wipe NOT complete"
-  log "rehearsal wipe verified: no container, data, key, slashing DB, user or firewall rule left"
+  log "rehearsal wipe verified: no container, data, key, slashing DB, alert flag, user or firewall rule left"
 }
 
 if [[ "$mode" == verify ]]; then

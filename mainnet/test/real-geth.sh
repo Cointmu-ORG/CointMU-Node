@@ -55,6 +55,27 @@ next(iter(sample["accounts"].values()))["balance"] += 1
 json.dump(sample, open(sys.argv[2], "w"))' "$state/balances-N.json" "$work/wrong-sample.json"
 expect "real geth: the restore test finds a wrong balance" 1 "balances differ" restore "$work/wrong-sample.json"
 
+# ---- rollback.sh restore and the pin -----------------------------------------------------------------
+# The datadirs belong to an ordinary user, as on the servers: a file of root in them would stop the old geth.
+chmod 755 "$work"
+chown -R nobody "$prod/node-data" "$prod/miner-data"
+mkdir -p "$state/rollback-steps" && touch "$state/rollback-steps/stop-pos"
+no_root_file() { [[ -z "$(find "$prod/node-data" "$prod/miner-data" -not -user nobody | tee /dev/stderr)" ]]; }
+real_restore() { "$patched/scripts/rollback.sh" --production restore --backup "$work/real-backup" "$@"; }
+expect "real geth: rollback restore accepts the frozen datadirs" 0 "miner-data: restored, head N" real_restore
+expect "and leaves no file of root in them" 0 "" no_root_file
+rm -rf "$prod/node-data/geth/chaindata"
+"$GETH110" --datadir "$prod/node-data" init "$work/throwaway-genesis.json" 2> /dev/null
+chown -R nobody "$prod/node-data"
+expect "real geth: a datadir that lost its blocks is found" 1 "head 0, N is .*" real_restore
+expect "real geth: and restored from the archive" 0 "node-data: chain data from the archive" real_restore --from-archive
+expect "real geth: after that it is at N" 0 "node-data: restored, head N" real_restore
+expect "again without a file of root" 0 "" no_root_file
+mkdir "$work/pinned"
+expect "real geth: the pin drops a fork that shares N and keeps the servers" 0 "with the pin only the node with the same block" \
+  unshare -n bash -c 'ip link set lo up && exec "$@"' _ "$here/pinned-peers.sh" "$GETH110" "$prod/node-data" \
+  "$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["block"])' "$state/freeze.json")" "$work/pinned"
+
 # The read-only node's own flags, taken from its --dry-run, and check-readonly.sh against it.
 "$patched/scripts/readonly-node.sh" --production --dry-run 2>&1 | sed -n 's/.*DRY-RUN: docker run .* \(--config \/data\)/\1/p' > "$work/ro-args"
 mkdir -p "$work/readonly" && cp -R "$prod/node-data/geth" "$work/readonly/" && rm -f "$work/readonly/geth/nodekey"

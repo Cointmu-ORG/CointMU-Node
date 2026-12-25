@@ -81,8 +81,9 @@ own_mesh_ip() {
 # ---- container arguments, one per line -------------------------------------------------------------
 
 geth_args() {
+  # The HTTP modules are what users get after the relaunch (host/gateway.sh pos, host/tls-gateway.sh).
   local address args=(--datadir /data --networkid 1912 --syncmode full --history.chain all --nodiscover --port "$pos_geth_p2p"
-    --http --http.addr 127.0.0.1 --http.port "$pos_geth_http" --http.api "eth,net,web3,txpool"
+    --http --http.addr 127.0.0.1 --http.port "$pos_geth_http" --http.api "eth,net,web3"
     --authrpc.addr 127.0.0.1 --authrpc.port "$pos_geth_auth" --authrpc.jwtsecret /secrets/jwt.hex)
   if [[ "$pos_instance" == mainnet ]]; then
     address="$(own_mesh_ip)" || exit 1

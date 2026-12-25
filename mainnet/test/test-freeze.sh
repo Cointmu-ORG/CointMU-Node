@@ -9,96 +9,8 @@ set -euo pipefail
 # shellcheck source=lib-test.sh
 source "$(dirname "$0")/lib-test.sh"
 
-# ---- a server: a copy of the scripts without the root check, its state and logs in the work dir ----
-mkdir -p "$work/repo" "$work/server/prod/node-data/geth/chaindata" "$work/server/prod/miner-data/geth/chaindata" \
-  "$work/server/state" "$work/home/.pm2" "$work/prod-bin" "$work/geth"
-cp -R "$mainnet" "$work/repo/mainnet"
-cp "$mainnet/../genesis.json" "$work/repo/"
-patched="$work/repo/mainnet" state="$work/server/state" prod="$work/server/prod"
-sed -i -e 's/^require_root() {$/&\n  return 0/' -e "s#^readonly MAINNET_STATE_DIR=.*#readonly MAINNET_STATE_DIR=$state#" \
-  -e "s#^readonly MAINNET_LOG_DIR=.*#readonly MAINNET_LOG_DIR=$work/logs#" "$patched/scripts/lib.sh"
-sed -i "s#^readonly READONLY_DIR=.*#readonly READONLY_DIR=$work/readonly#" "$patched/scripts/lib-freeze.sh"
-printf '#!/usr/bin/env bash\n[[ ! -e "%s/guard-alert" ]]\n' "$work" > "$patched/guard/guard-keyless.sh"
-printf '#!/usr/bin/env bash\necho "p2p-fw $*" >> "%s/fw-calls"\n[[ ! -e "%s/fw-broken" ]]\n' "$work" "$work" > "$patched/host/p2p-fw.sh"
-export PROD_RPC_URL="$url"
-
-readonly SERVER_1=0x00000000000000000000000000000000000000A1 SERVER_2=0x00000000000000000000000000000000000000a2
-readonly STRANGER=0x00000000000000000000000000000000000000ee
-prod_env() {
-  host_env "$1"
-  cat >> "$work/config/host.env" << EOF
-PROD_USER=$(id -un)
-PROD_PATH=$work/prod-bin
-PROD_DIR=$prod
-PROD_GETH_BIN=$work/prod-bin/geth
-PROD_NODE_APP=cointmu-node
-PROD_NODE_DATADIR=node-data
-PROD_MINER_APP=cointmu-miner
-PROD_MINER_DATADIR=miner-data
-MESH_SERVERS="192.0.2.11 192.0.2.12 192.0.2.13"
-SERVER_ETHERBASES="$SERVER_1 $SERVER_2"
-NGINX_RPC_SITE=$work/nginx-site
-READONLY_UPSTREAM=127.0.0.1:$port
-GUARD_ENV=/dev/null
-EOF
-}
-prod_env srv-a
-
-stub() { cat > "$1" && chmod +x "$1"; }
-stub "$work/bin/runuser" << 'EOF'
-#!/usr/bin/env bash
-shift 3; exec "$@"
-EOF
-stub "$work/bin/getent" << EOF
-#!/usr/bin/env bash
-echo "x:x:1:1::$work/home:/bin/sh"
-EOF
-stub "$work/bin/pgrep" << EOF
-#!/usr/bin/env bash
-[[ "\$*" == *geth* && -e "$work/geth-running" ]]
-EOF
-# sleep: returns at once; moves the head when the test asked for that.
-stub "$work/bin/sleep" << EOF
-#!/usr/bin/env bash
-[[ ! -e "$work/head-moves" ]] || sed -i 's/"block_number": "0xa"/"block_number": "0xb"/' "$work/scenario.json"
-EOF
-stub "$work/bin/nginx" << EOF
-#!/usr/bin/env bash
-[[ ! -e "$work/nginx-refuses" ]]
-EOF
-stub "$work/bin/systemctl" << EOF
-#!/usr/bin/env bash
-echo "\$*" >> "$work/systemctl-calls"
-EOF
-stub "$work/prod-bin/geth" << EOF
-#!/usr/bin/env bash
-datadir="\$(basename "\$(dirname "\${*: -1}")")"
-case "\$3" in
-  *admin.peers*) cat "$work/geth/peers.\$datadir" 2> /dev/null || echo '""' ;;
-  *removePeer*) echo "\$3" >> "$work/geth/removed"; [[ -e "$work/geth/sticky" ]] || rm "$work/geth/peers.\$datadir"; echo true ;;
-  *txpool*) cat "$work/geth/pending" 2> /dev/null || echo 0 ;;
-  *eth.mining*) echo false ;;
-  *miner.stop*) echo null ;;
-esac
-EOF
-# PM2: the state of the two apps in pm2/<app>; save writes the dump a reboot starts from.
-mkdir -p "$work/pm2"
-stub "$work/prod-bin/pm2" << EOF
-#!/usr/bin/env bash
-apps() { for f in "$work"/pm2/*; do printf '%s{%s"name":"%s",%s"status":"%s"}%s' "\$sep" "\$1" "\$(basename "\$f")" "\$2" "\$(cat "\$f")" "\$3"; sep=,; done; }
-case "\$1" in
-  jlist) echo "[\$(apps '' '"pm2_env":{' '}')]" ;;
-  save) [[ -e "$work/pm2-save-broken" ]] || echo "[\$(apps '' '' '')]" > "$work/home/.pm2/dump.pm2" ;;
-esac
-EOF
-stub "$prod/soft-shutdown.sh" << EOF
-#!/usr/bin/env bash
-[[ ! -e "$work/unclean" ]] || exit 1
-echo stopped > "$work/pm2/\$1"
-[[ "\$1" != cointmu-node ]] || rm -f "$work/geth-running"
-EOF
-online() { echo online > "$work/pm2/cointmu-node"; echo online > "$work/pm2/cointmu-miner"; touch "$work/geth-running"; }
-online
+# shellcheck source=lib-test-prod.sh
+source "$(dirname "$0")/lib-test-prod.sh"
 
 # chain [miner of block 9] : head 10, two deposits in the contract, blocks mined by the servers.
 chain() {
@@ -155,6 +67,12 @@ expect "an unknown step is refused" 1 "usage" freeze thaw
 expect "gateway refuses before check" 1 "step 'check' is not done" freeze gateway
 expect "check refuses without the offline key backup" 1 "back up the key files offline first" freeze check --deployer-nonce 2 "$fixture"
 expect "check refuses a wrong deployer nonce" 1 "is 2 on the chain, not 1" freeze check --offline-key-backup-done --deployer-nonce 1 "$fixture"
+# The node alone is wrong, then the miner alone: check must look at both.
+for app in cointmu-node cointmu-miner; do
+  echo 1600 > "$work/kill-timeout.$app"
+  expect "check refuses when PM2 would kill $app too early" 1 "kills $app after 1600 ms" freeze check --offline-key-backup-done --deployer-nonce 2 "$fixture"
+  rm "$work/kill-timeout.$app"
+done
 touch "$work/guard-alert"
 expect "check refuses when the keyless guard is not OK" 1 "guard not OK" freeze check --offline-key-backup-done --deployer-nonce 2 "$fixture"
 rm "$work/guard-alert"
@@ -186,9 +104,11 @@ expect "close-p2p again" 0 "only server processes are peers" freeze close-p2p
 
 echo 3 > "$work/geth/pending"
 expect "stop-miner refuses with pending transactions" 1 "3 pending transaction" freeze stop-miner
-touch "$work/unclean"
-expect "stop-miner fails when the miner does not stop cleanly" 1 "did not stop cleanly" freeze stop-miner --accept-pending
-rm "$work/unclean"
+echo 1600 > "$work/kill-timeout"
+expect "stop-miner refuses when PM2 would kill geth too early" 1 "kills cointmu-miner after 1600 ms" freeze stop-miner --accept-pending
+rm "$work/kill-timeout"; touch "$work/unclean"
+expect "stop-miner fails when the miner does not stop cleanly, whatever an older log line says" 1 "did not stop cleanly" freeze stop-miner --accept-pending
+rm "$work/unclean"; echo online > "$work/pm2/cointmu-miner"
 expect "stop-miner records H4" 0 "H4 = 10" freeze stop-miner --accept-pending
 expect "the miner app is stopped, the node runs" 0 "" file_is "$work/pm2/cointmu-node" online
 

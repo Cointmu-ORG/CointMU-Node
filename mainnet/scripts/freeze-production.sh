@@ -17,6 +17,8 @@
 set -euo pipefail
 source "$(dirname "$0")/lib.sh"
 source "$(dirname "$0")/lib-freeze.sh"
+source "$(dirname "$0")/lib-prod.sh"
+source "$(dirname "$0")/lib-steps.sh"
 
 readonly USAGE="usage: freeze.sh [--dry-run] --production check|gateway|close-p2p|stop-miner|head|agree|record|stop [arguments]"
 readonly STEPS=(check gateway close-p2p stop-miner head agree record stop)
@@ -43,25 +45,10 @@ require_root
 require_set PROD_USER PROD_DIR PROD_GETH_BIN PROD_NODE_APP PROD_NODE_DATADIR PROD_MINER_APP PROD_MINER_DATADIR MESH_SERVERS SERVER_ETHERBASES
 start_run_log "$MAINNET_LOG_DIR"
 
-# attach <datadir> <javascript without single quotes> : over the local IPC of that geth process.
-attach() { as_prod "'$PROD_GETH_BIN' attach --exec '$2' '$PROD_DIR/$1/geth.ipc'"; }
-
-is_online() { [[ " $(prod_apps) " == *" $1=online "* ]]; }
-
 # running_datadirs : the datadirs whose geth should answer now.
 running_datadirs() {
   echo "$PROD_NODE_DATADIR"
   if is_online "$PROD_MINER_APP"; then echo "$PROD_MINER_DATADIR"; fi
-}
-
-require_previous_step() {
-  local step previous=""
-  ((DRY_RUN)) && return
-  for step in "${STEPS[@]}"; do
-    [[ "$step" != "$action" ]] || break
-    previous="$step"
-  done
-  [[ -z "$previous" || -e "$DONE_DIR/$previous" ]] || die "step '$previous' is not done on this server"
 }
 
 load_deposit_env() {
@@ -74,6 +61,9 @@ load_deposit_env() {
 do_check() {
   ((keys_backed_up)) || die "back up the key files offline first (list: backup.sh keys), then add --offline-key-backup-done"
   require_set nonce GUARD_ENV DEPLOYER_ADDRESS
+  # Now, not at stop-miner: there the RPC front and P2P are closed already.
+  require_stop_time "$PROD_MINER_APP"
+  require_stop_time "$PROD_NODE_APP"
   source "$MAINNET_DIR/scripts/lib-batch.sh"
   require_chain_1912 "$PROD_RPC_URL"
   GUARD_ENV="$GUARD_ENV" "$MAINNET_DIR/guard/guard-keyless.sh" --no-post || die "keyless-sender guard not OK (plan 4.5.1)"
@@ -136,10 +126,12 @@ do_stop_miner() {
       die "$datadir has $pending pending transaction(s): wait for the next blocks, or accept their loss with --accept-pending"
     log "$datadir: $pending pending transaction(s)"
   done
-  if ((DRY_RUN)); then log "DRY-RUN: miner.stop() and soft-shutdown of $PROD_MINER_APP"; return; fi
+  require_stop_time "$PROD_MINER_APP"
+  require_stop_time "$PROD_NODE_APP"
+  if ((DRY_RUN)); then log "DRY-RUN: miner.stop(), then stop $PROD_MINER_APP"; return; fi
   if is_online "$PROD_MINER_APP"; then
     attach "$PROD_MINER_DATADIR" 'miner.stop()' > /dev/null
-    as_prod "cd '$PROD_DIR' && ./soft-shutdown.sh '$PROD_MINER_APP'" || die "$PROD_MINER_APP did not stop cleanly"
+    stop_prod_app "$PROD_MINER_APP" || die "$PROD_MINER_APP did not stop cleanly"
   fi
   [[ "$(attach "$PROD_NODE_DATADIR" 'eth.mining')" == false ]] || die "$PROD_NODE_APP mines too"
   head_block "$PROD_RPC_URL" > "$DONE_DIR/h4"
@@ -195,9 +187,9 @@ print(" ".join(a["name"] + "=" + a["status"] for a in json.load(sys.stdin)))'
 
 do_stop() {
   local app saved
-  if ((DRY_RUN)); then log "DRY-RUN: soft-shutdown of $PROD_NODE_APP, save PM2, check that nothing starts at boot"; return; fi
+  if ((DRY_RUN)); then log "DRY-RUN: stop $PROD_NODE_APP, save PM2, check that nothing starts at boot"; return; fi
   [[ "$(head_block "$PROD_RPC_URL")" == "$(json_get block < "$MAINNET_STATE_DIR/n.json")" ]] || die "the head is not N"
-  as_prod "cd '$PROD_DIR' && ./soft-shutdown.sh '$PROD_NODE_APP'" || die "$PROD_NODE_APP did not stop cleanly (no 'Blockchain stopped')"
+  stop_prod_app "$PROD_NODE_APP" || die "$PROD_NODE_APP did not stop cleanly (no 'Blockchain stopped')"
   ! prod_geth_running || die "a geth process of $PROD_USER still runs"
   # Twice: PM2 falls back to dump.pm2.bak, the save before, when the dump is broken.
   as_prod 'pm2 save --force && pm2 save --force' > /dev/null
@@ -206,15 +198,6 @@ do_stop() {
     [[ " $saved " == *" $app=stopped "* ]] || die "PM2 would start $app after a reboot ($saved)"
   done
   log "all geth stopped at N; PM2 starts none of them after a reboot"
-}
-
-# forget_later_steps : a repeated step makes everything after it out of date.
-forget_later_steps() {
-  local step later=0
-  for step in "${STEPS[@]}"; do
-    ((!later)) || rm -f "$DONE_DIR/$step"
-    [[ "$step" != "$action" ]] || later=1
-  done
 }
 
 require_previous_step

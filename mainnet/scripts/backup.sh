@@ -44,12 +44,13 @@ readonly RPC_WAIT_SECONDS=300
 readonly STOP_WAIT_SECONDS=120
 readonly POLL_SECONDS=2
 
-action="" dir="" out="" sample=""
+action="" dir="" out="" sample="" geth=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --dry-run) DRY_RUN=1; shift ;;
     --out) out="${2:?}"; shift 2 ;;
     --sample) sample="${2:?}"; shift 2 ;;
+    --geth) geth="${2:?}"; shift 2 ;;
     -*) die "$USAGE" ;;
     *) if [[ -z "$action" ]]; then action="$1"; else dir="$1"; fi; shift ;;
   esac
@@ -139,12 +140,14 @@ create() {
 archived_geth_up() { [[ "$(rpc "http://127.0.0.1:$CHECK_HTTP_PORT" eth_chainId 2> /dev/null)" == "$CHAIN_ID_1912" ]]; }
 process_gone() { ! kill -0 "$1" 2> /dev/null; }
 
-# check_datadir <geth> <datadir> : runs inside the empty network namespace.
+# check_datadir <geth> <datadir> : runs inside the empty network namespace, as the datadir's owner, so
+# that a production datadir (rollback.sh) gets no file that its own geth cannot write.
 check_datadir() {
-  local url="http://127.0.0.1:$CHECK_HTTP_PORT" pid n
+  local url="http://127.0.0.1:$CHECK_HTTP_PORT" pid n uid gid
+  read -r uid gid < <(stat -c '%u %g' "$2")
   n="$(json_get block < "$dir/freeze.json")"
   no_p2p_config > "$2/no-p2p.toml"
-  "$1" --config "$2/no-p2p.toml" --datadir "$2" --networkid 1912 --syncmode full --nodiscover --maxpeers 0 \
+  setpriv --reuid "$uid" --regid "$gid" --clear-groups "$1" --config "$2/no-p2p.toml" --datadir "$2" --networkid 1912 --syncmode full --nodiscover --maxpeers 0 \
     --http --http.addr 127.0.0.1 --http.port "$CHECK_HTTP_PORT" --authrpc.port "$CHECK_AUTH_PORT" > "$2/check.log" 2>&1 &
   pid=$!
   # shellcheck disable=SC2064 # the pid of now
@@ -155,6 +158,7 @@ check_datadir() {
   python3 -I "$PY_DIR/balance_sample.py" compare --rpc "$url" --sample "$sample" || die "$(basename "$2"): balances differ"
   kill -INT "$pid"
   wait_until "$STOP_WAIT_SECONDS" "$POLL_SECONDS" "the archived geth to stop" process_gone "$pid"
+  rm -f "$2/no-p2p.toml" "$2/check.log"
   log "$(basename "$2"): restored, head N = $n, hash and sample balances equal"
 }
 
@@ -189,10 +193,10 @@ case "$action" in
     start_run_log "$MAINNET_LOG_DIR"
     step restore-test restore_test
     ;;
-  inside-namespace) # restore-test only; --out is the unpacked datadir
+  inside-namespace) # restore-test and rollback.sh only; --out is the datadir
     [[ "$(ip -o link show | grep -cv ' lo:')" == 0 ]] || die "not in an empty network namespace"
     ip link set lo up
-    check_datadir "$(dirname "$out")/bin/geth" "$out"
+    check_datadir "${geth:-$(dirname "$out")/bin/geth}" "$out"
     ;;
   *) die "$USAGE" ;;
 esac

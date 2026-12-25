@@ -77,5 +77,37 @@ expect "upgrade-el accepts the new config" 0 "head N=10" upgrade
 expect "after one geth init" 0 "^1$" inits
 expect "start no longer refuses, and copies pair 1 instead of the outdated import" 0 "el117-b:/data" start --dry-run
 
+# ---- the rollback on the copy, at the end of Rehearsal 2 -------------------------------------------
+readonly SENDER=0x00000000000000000000000000000000000000B1
+python3 -I - "$work/scenario.json" "$work/docker/peers" "$SENDER" << 'PY'
+import json, sys
+chain, pool, sender = sys.argv[1:]
+tx = {"from": sender.lower(), "nonce": "0x2", "hash": "0x01"}
+blocks = {hex(n): {"number": hex(n), "hash": "0x%064x" % n, "transactions": [tx] if n == 11 else []} for n in range(9, 200)}
+json.dump({"block_number": "0xb", "blocks": blocks}, open(chain, "w"))
+open(pool, "w").write(json.dumps(json.dumps({"pending": {}, "queued": {}})))
+PY
+# The copy mines while a script waits.
+cat > "$work/bin/sleep" << EOF
+#!/usr/bin/env python3
+import json
+path = "$work/scenario.json"
+s = json.load(open(path))
+s["block_number"] = hex(int(s["block_number"], 16) + 5)
+json.dump(s, open(path, "w"))
+EOF
+rm -f "$state"/peers-*/* ; rm -rf "$state/pos-txs-rehearsal.json"
+printf 'cmu-r1-%s\n' vc-a el117 > "$work/docker/running"
+rehearse_rollback() { "$patched/scripts/rollback.sh" --rehearsal "$@"; }
+: > "$work/docker/calls"
+expect "rollback --rehearsal --dry-run" 0 "mine past N = 10, pin block 11" rehearse_rollback --dry-run
+expect "stops and starts nothing" 1 "" grep -E '^(run|stop|rm) ' "$work/docker/calls"
+expect "rollback --rehearsal" 0 "rollback rehearsed" rehearse_rollback
+cp "$work/out" "$work/out.rollback"
+expect "it lists the open nonces" 0 "$SENDER 0 3" cat "$work/out.rollback"
+expect "stops the gateway and the PoS containers first" 0 "^cmu-r1-gateway cmu-r1-vc-a cmu-r1-el117 cmu-r1-el110 $" \
+  bash -c "grep '^stop' '$work/docker/calls' | sed 's/.* //' | tr '\n' ' '"
+expect "then restarts geth 1.10.26 with block N+1 pinned" 0 "run -d --name cmu-r1-el110 .*--maxpeers 0 .*--eth.requiredblocks 11=0x0{62}0b$" cat "$work/docker/calls"
+
 ((failures == 0)) || { echo "$failures failed"; exit 1; }
 echo "all passed"
