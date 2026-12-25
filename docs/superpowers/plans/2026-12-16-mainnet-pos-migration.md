@@ -786,7 +786,7 @@ guests really needs, and the battery time (about 37 minutes is the UPS's own est
 5. `nonces`: both chains have id 1912, so a transaction of the PoS chain can be sent again on PoW. Every sender of a
    mined, pending or only signed transaction (all signed batches, the deposits included) must first use those nonces on
    PoW with transactions to itself. A deposit sent again would lock 32 CMU.
-6. `open`: P2P open, :8585 back on the restored node, the read-only node deleted. Then announce.
+6. `open`: P2P open, :8585 back on the restored node, the read-only node deleted, the PoS stack set aside. Then announce.
 
 Rehearsal 2 runs `check --dry-run` on the three production servers, and `rollback.sh --rehearsal` on `srv-c`'s copy as the
 last step before the wipe.
@@ -1027,14 +1027,12 @@ Still open:
   enode. Turning discovery on is a decision for the relaunch.
 - **O7** Docker on `srv-b` (LXC): its installation, its access to Docker's servers and its 8 GiB of memory, before the
   freeze.
-- **O8** A second attempt after a rollback. `genesis_validators_root` is the hash of the genesis validators, so the
-  same 63 deposits give the same root. The slashing DBs of the first attempt then apply to the new chain, whose
-  epochs start at 0 again: the validator clients refuse to sign up to the highest epoch they signed before, and the
-  new chain does not finalize at first, or for as long as the first attempt ran. Deleting the DBs is not safe on its
-  own: with the same root and fork versions, the first attempt's attestations are valid evidence for slashing on the
-  second chain. To decide before a second attempt, and to rehearse on `srv-c` first. One option to check: new versions
-  for the forks that are active at genesis, with an unchanged `GENESIS_FORK_VERSION` (the deposits are signed with it),
-  and new slashing DBs.
+- **O8** ~~A second attempt after a rollback~~: solved in the scripts. `genesis_validators_root` is the hash of the genesis
+  validators, so the same 63 deposits give the same root, and the first attempt's slashing DBs would block the new chain
+  or, once deleted, its attestations would be evidence for slashing. The signing domain also holds the fork version. The
+  second attempt therefore gets new versions for Altair to Fulu and new slashing DBs, with an unchanged
+  `GENESIS_FORK_VERSION` (the deposits are signed with it). `rollback.sh open` sets the old stack aside, and
+  `upgrade-el.sh` refuses versions that were used before. Open: a rehearsal on `srv-c` before any second attempt.
 
 ## 8. Script layout (written Dec 19–21)
 

@@ -19,6 +19,9 @@
       Moves Cancun, Prague and Osaka to E, E+1 and E+2 (plan 4.5 step 4): writes genesis.json,
       config.yaml and pins.txt to O. genesis.ssz holds no later fork and stays as it is. The output
       depends only on D and E, so every server gets the same bytes.
+  chain_config.py new-versions --old A --new B
+      For a second attempt after a rollback: exit 1 unless config.yaml B keeps A's GENESIS_FORK_VERSION
+      and shares none of its other scheduled fork versions.
 """
 import argparse
 import hashlib
@@ -33,6 +36,7 @@ SLOTS_PER_EPOCH = 32
 SECONDS_PER_EPOCH = SLOT_SECONDS * SLOTS_PER_EPOCH
 DAY_SECONDS = 86400
 BPO2_MAX_BLOBS = 21
+SCHEDULED_FORKS = ("GENESIS", "ALTAIR", "BELLATRIX", "CAPELLA", "DENEB", "ELECTRA", "FULU")
 # Each EL fork time in genesis.json and the config.yaml epoch it must match.
 EL_CL_FORKS = {
     "shanghaiTime": "CAPELLA_FORK_EPOCH", "cancunTime": "DENEB_FORK_EPOCH", "pragueTime": "ELECTRA_FORK_EPOCH",
@@ -137,6 +141,26 @@ def cmd_move_e(args) -> int:
     return 0
 
 
+def fork_versions(config_yaml: str) -> dict[str, str]:
+    """The versions of the forks this chain schedules (Gloas and later are off)."""
+    found = {k: v.lower() for k, v in re.findall(r"^([A-Z]+)_FORK_VERSION: *[\"']?(0x[0-9a-fA-F]{8})\b", config_yaml, re.M)}
+    return {name: found[name] for name in SCHEDULED_FORKS}
+
+
+def version_problems(old_yaml: str, new_yaml: str) -> list[str]:
+    old, new = fork_versions(old_yaml), fork_versions(new_yaml)
+    problems = [] if old["GENESIS"] == new["GENESIS"] else ["GENESIS_FORK_VERSION changed: the deposits are signed with the old one"]
+    return problems + [f"{name}_FORK_VERSION {version} was used before" for name, version in new.items()
+                       if name != "GENESIS" and version in old.values()]
+
+
+def cmd_new_versions(args) -> int:
+    problems = version_problems(Path(args.old).read_text(), Path(args.new).read_text())
+    for problem in problems:
+        print(problem, file=sys.stderr)
+    return 1 if problems else 0
+
+
 def check_e_window(genesis_time: int, e_epoch: int, last_epoch: int, start: str, end: str) -> None:
     time_e, time_last = epoch_time(genesis_time, e_epoch), epoch_time(genesis_time, last_epoch)
     lo, hi = (int(datetime.fromisoformat(x.replace("Z", "+00:00")).timestamp()) for x in (start, end))
@@ -179,8 +203,11 @@ def main() -> int:
     for flag in ("--dir", "--out"):
         move.add_argument(flag, required=True)
     move.add_argument("--e-epoch", type=int, required=True)
+    versions = sub.add_parser("new-versions")
+    versions.add_argument("--old", required=True)
+    versions.add_argument("--new", required=True)
     args = parser.parse_args()
-    commands = {"move-e": cmd_move_e, "config-yaml": cmd_config_yaml, "genesis-json": cmd_genesis_json, "check-forks": cmd_check_forks}
+    commands = {"new-versions": cmd_new_versions, "move-e": cmd_move_e, "config-yaml": cmd_config_yaml, "genesis-json": cmd_genesis_json, "check-forks": cmd_check_forks}
     return commands[args.cmd](args)
 
 

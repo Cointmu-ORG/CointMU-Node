@@ -29,11 +29,25 @@ create_users() {
   run install -d -m 700 -o "$POS_VC_USER" -g "$POS_GROUP" "$pos_vc_dir"
 }
 
+# require_new_fork_versions <config.yaml> : after a rollback the same 63 deposits give the same
+# genesis_validators_root, and the epochs start at 0 again. Only other fork versions make the signatures of
+# the first attempt worthless on this chain, and so its slashing DBs unnecessary. GENESIS_FORK_VERSION must
+# stay: the deposits are signed with it (rule R19).
+require_new_fork_versions() {
+  local aside
+  for aside in "$POS_DIR".rolled-back-*/; do
+    [[ -e "$aside/vc/.started" ]] || continue # nothing was signed there
+    python3 -I "$PY_DIR/chain_config.py" new-versions --old "$aside/chain-config/config.yaml" --new "$1" ||
+      die "$aside signed with these fork versions: change ALTAIR to FULU in config/fork-schedule.env and render again (mainnet/README.md, second attempt)"
+  done
+}
+
 # install_chain_config : the stack's own copy, which a git checkout cannot change. Once this server's
 # validator client has started, only move-e.sh changes it.
 install_chain_config() {
   [[ -s "$RENDERED_CONFIG/pins.txt" ]] || die "no $RENDERED_CONFIG/pins.txt: render-chain-config.sh first"
   check_pins "$RENDERED_CONFIG"
+  require_new_fork_versions "$RENDERED_CONFIG/config.yaml"
   if [[ -s "$pos_cc_dir/genesis.json" ]] && cmp -s "$RENDERED_CONFIG/genesis.json" "$pos_cc_dir/genesis.json" &&
     cmp -s "$RENDERED_CONFIG/config.yaml" "$pos_cc_dir/config.yaml" && cmp -s "$RENDERED_CONFIG/genesis.ssz" "$pos_cc_dir/genesis.ssz"; then
     return
