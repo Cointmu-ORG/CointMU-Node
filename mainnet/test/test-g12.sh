@@ -15,6 +15,8 @@ readonly BN1_ID=16Uiu2HAmBn1BeaconNodeFirst BN2_ID=16Uiu2HAmBn2BeaconNodeSecond 
 cp -R "$mainnet" "$work/mainnet"
 sed -i 's/^require_root() {$/&\n  return 0/' "$work/mainnet/scripts/lib.sh"
 patched="$work/mainnet"
+# The wipe removes the alert's flags and cron lines: never this host's own.
+sed -i -e "s#(/var/lib/cointmu-mainnet-alert-r-#($work/alert/cointmu-mainnet-alert-r-#" -e "s#(/etc/cron.d/#($work/cron/#" "$work/mainnet/scripts/rehearsal-wipe.sh"
 
 # ---- stubs ---------------------------------------------------------------------------------------
 # iptables: rules kept in $STUB_DIR/<name>.rules, one per line, as `-S` prints them.
@@ -272,6 +274,9 @@ dry "forks at E, E\+1, E\+2" verify.sh --rehearsal --after-e
 dry "disable one key" rehearsal-margin.sh
 dry "DRY-RUN: iptables -I CMU-REHEARSAL-IN" g12-window.sh open
 dry "DRY-RUN: iptables|DRY-RUN: docker stop" g12-window.sh close
+dry "mine past N with geth 1.10.26" rollback.sh --rehearsal
+dry "DRY-RUN: create the keys" ../host/tls-gateway.sh --rehearsal init
+dry "DRY-RUN: start cmu-r1-gateway on ports 18688 and 18689" ../host/tls-gateway.sh --rehearsal start
 dry "wipe|DRY-RUN" rehearsal-wipe.sh --yes --restart-prod-miner
 [[ ! -e "$work/rehearsal" && ! -e "$work/rehearsal-secrets" ]] && echo "ok   the dry runs created nothing" ||
   { echo "FAIL a dry run created files"; failures=$((failures + 1)); }
@@ -290,14 +295,27 @@ printf 'cmu-r1-%s\n' ro bn bn-b el117 el117-b vc-a vc-b vc-c > "$work/docker/run
 touch "$r/state/g12.open"
 expect "rewind refuses while the G12 window is open" 1 "G12 window is open" rewind
 rm "$r/state/g12.open"
+# The alert ran by hand, without adopted units: its flag and cron line must go as well.
+mkdir -p "$work"/{alert,cron}
+flags() { mkdir -p "$work/alert/cointmu-mainnet-alert-r-b" && touch "$work/alert/cointmu-mainnet-alert-r-b/vc" "$work/cron/cointmu-rehearsal-alert-r-b"; }
+left() { find "$work/alert" "$work/cron" -mindepth 1 | wc -l; }
+flags
+touch "$work/alert/cointmu-mainnet-alert"
 expect "rewind --dry-run" 0 "DRY-RUN: rm -rf .*/chain-config" rewind --dry-run
 expect "rewind --dry-run deletes nothing" 0 "" test -s "$r/chain-config/pins.txt"
 expect "rewind" 0 "back at the frozen block N" rewind
 expect "rewind keeps the frozen copy, the read-only node, the export and the state" 0 "" \
   same "$(cd "$r" && find . -mindepth 1 -maxdepth 2 -not -path "./logs*" | sort | tr '\n' ' ')" "./el110 ./export ./ro ./state ./state/freeze.json "
+expect "rewind removes the rehearsal's alert flags and cron line, not production's" 0 "" same "$(left)" 1
 expect "rewind keeps the secrets" 0 "" test -d "$work/rehearsal-secrets"
 expect "rewind leaves only the read-only node running" 0 "" same "$(cat "$work/docker/running")" cmu-r1-ro
 expect "rewind archived the old pins" 0 "e_epoch=12" bash -c "cat $work/archive/*/pins.txt"
+
+# ---- rehearsal-wipe.sh --verify --------------------------------------------------------------------
+flags
+expect "verify names a flag that is left" 1 "LEFT: $work/alert/cointmu-mainnet-alert-r-b" "$patched/scripts/rehearsal-wipe.sh" --verify
+cp "$work/out" "$work/out.verify"
+expect "and the cron line" 0 "LEFT: $work/cron/cointmu-rehearsal-alert-r-b" cat "$work/out.verify"
 
 ((failures == 0)) || { echo "$failures failed"; exit 1; }
 echo "all passed"
