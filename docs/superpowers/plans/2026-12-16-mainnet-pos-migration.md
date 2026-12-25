@@ -8,8 +8,9 @@ guard is in its own PR (#9) so it can be installed now.
 
 ## 0. Summary
 
-- **The target for the freeze moved from Jan 5 to Dec 30** (maintainer decision D20, Dec 25). The dates after it are unchanged until the
-  maintainers decide otherwise, so the time without writes grows from about 19 to about 25 days.
+- **The target for the freeze moved from Jan 5 to Dec 30** (maintainer decision D20, Dec 25), and the dates after it moved with it
+  (D22): genesis on Jan 2, `E` on Jan 3, public relaunch about Jan 6. The time without writes falls from about 19 to about 7
+  days. If app 2.0 is not ready or the verification does not pass, only the relaunch moves.
 - Chain 1912 keeps every block and balance. The last PoW block `N` (frozen Dec 30) becomes the
   terminal block: `TTD = TD(N)`, and the beacon genesis state carries `N` as its latest execution
   payload header.
@@ -19,7 +20,7 @@ guard is in its own PR (#9) so it can be installed now.
   canonical address could never get code. Only the deposit contract can go in before the freeze.
 - Fork order (maintainer decision): beacon genesis at Bellatrix on top of `N`; **Shanghai alone at
   epoch 1** (Capella); the four system contracts are deployed and verified; then **Cancun at
-  epoch `E`, Prague at `E`+1 and Osaka at `E`+2** (Deneb, Electra, Fulu), around Jan 15–17. One epoch
+  epoch `E`, Prague at `E`+1 and Osaka at `E`+2** (Deneb, Electra, Fulu), on Jan 3. One epoch
   per fork, because Nimbus refuses to start on a shared one (Rehearsal 1, gate G12).
 - Until the freeze, an automated read-only guard watches the four keyless senders and posts to
   the Discord telemetry channel (section 4.5.1, PR #9).
@@ -33,11 +34,11 @@ guard is in its own PR (#9) so it can be installed now.
   attestation stops finality. UPS/NUT shutdown and the alerts are therefore required on all three.
   A fourth validating server after the relaunch is the first follow-up.
 - 6 s slots, Lighthouse on every validating server.
-- RPC from Dec 30 to Jan 24 is **read-only**. It is served by an isolated geth 1.10.26 frozen at `N`
+- RPC from Dec 30 to the relaunch (~Jan 6) is **read-only**. It is served by an isolated geth 1.10.26 frozen at `N`
   and thrown away at relaunch. That node refuses sends through its own `--rpc.txfeecap`. No nginx
   filter (njs not approved).
-- The beacon chain starts privately (maintainers only) about Jan 13. `E` lands Jan 15–17. The
-  public relaunch is about Jan 24.
+- The beacon chain starts privately (maintainers only) on Jan 2. `E` lands on Jan 3. The
+  public relaunch is about Jan 6.
 - Rehearsal 1 (Dec 23–24) answered the open technical questions. Rehearsal 2 (Dec 25–26) runs the final
   scripts end to end and records step times.
 
@@ -218,14 +219,30 @@ the maintainers move them to the treasury. The plan never signs with the treasur
 | After the wipe, Dec 26–27 | Validator keys created on `srv-a`, `srv-b` and `srv-c` (21 each) |
 | Dec 27–28 | The 63 real deposits; `verify-deposits.sh` passes. Final announcement |
 | **Dec 29** | End of outside mining announced; only the server miners run until the freeze (D13) |
-| Dec 29 | Dry runs on the three servers, go/no-go against every freeze precondition. If one is open, there is no freeze on Dec 30 (proposed fallback: Jan 5, the first date) |
+| Dec 29 | Dry runs on the three servers, go/no-go against every freeze precondition. If one is open, there is no freeze on Dec 30, and the fallback rule below applies |
 | **Dec 30** | Freeze on every server: guard removed, pick `N`, RPC read-only, stop, back up, verify (section 4.2) |
-| Dec 30–Jan 12 | EL upgrade on the three servers; chain config and `genesis.ssz` rendered from the deposit logs; app pin PR prepared |
-| ~Jan 13 | Beacon genesis (private). Shanghai at epoch 1. Four system contracts deployed and verified |
-| Epochs `E` to `E`+2, ~Jan 15–17 | Cancun, Prague, Osaka, one epoch (192 s) apart. Finality and request processing verified |
-| Jan 18–20 | Verification (section 4.9); app 2.0 release candidate with final pins |
-| **~Jan 24** | Public relaunch: the read-only node retired, RPC served by 1.17 with writes, gateways open, app 2.0 released, announcement. **Point of no return** |
+| Dec 30–Jan 1 | Backup copies and restore test finished; chain config and `genesis.ssz` rendered from the deposit logs; EL upgrade on the three servers; nodes, peers and validator clients started. All of it is done by the evening of Jan 1; app pin PR prepared |
+| **Jan 2, 10:00 WIB** | Beacon genesis (private). Shanghai at epoch 1, 10:03:12. The maintainers sign the funding batch offline; the four system contracts are deployed and verified |
+| Jan 2, evening | Contracts verified, or decide to move `E`. `move-e.sh` must start on the last server by Jan 3, 09:36 WIB (2 hours before `E`) |
+| **Jan 3, 11:36 WIB** | Epochs `E` = 480 to `E`+2: Cancun, Prague 11:39:12, Osaka 11:42:24. `verify.sh --after-e`, then the request test (section 4.9 item 6). Final app pins |
+| Jan 4–5 | Verification (section 4.9); app 2.0 release candidate with final pins. The 7-day soak ends by Jan 5 (section 3.1) |
+| Jan 5 | Go/no-go for the relaunch |
+| **~Jan 6** | Public relaunch: the read-only node retired, RPC served by 1.17 with writes, gateways open, app 2.0 released, announcement. **Point of no return** |
 | After relaunch | Further servers join through normal deposits |
+
+**Fallback.** If the freeze slips by some days, genesis, `E` and the window move by the same number of days: add
+86,400 s per day to the genesis time, move `E_WINDOW_START` and `E_WINDOW_END`, and keep `E` = 480. If only the
+genesis slips, the same hour on Jan 3 or Jan 4 still fits the window with `E` = 480, and Jan 5 does not.
+
+### 3.1 Conditions for the relaunch (D22, D23)
+
+If one of these is open on Jan 5, only the relaunch moves. The private chain and the read-only RPC keep running, and a
+rollback stays possible (section 4.10).
+
+- Section 4.9 passed after `E`+2.
+- App 2.0 is ready: phase 19 done, the review of phase 3 closed, and the final 1912 chain config, pins and gateway list built in.
+- The app's **7-day soak** of one validator on the devnet has passed. It must start by Dec 29 to end by Jan 5.
+- App phase 18 (delegation) is **not** a condition: the staking pool comes after the relaunch (D6).
 
 ## 4. Steps
 
@@ -299,7 +316,7 @@ step, and the freeze does not go on without it:
 Cost if a step is skipped: blocks or user transactions after `N` are lost (2–4), or rollback is
 impossible (10–12).
 
-#### 4.2.1 Read-only RPC, Dec 30–Jan 24 (maintainer decision)
+#### 4.2.1 Read-only RPC, Dec 30 to the relaunch (maintainer decision)
 
 The nginx method filter is dropped: it would need the njs module, which is not approved. The guard
 is the read-only node itself:
@@ -393,8 +410,11 @@ genesis block hash `e878d2..dd36ac` does not change), plus in `config`:
 
 The script reads both rendered files back and asserts that each EL time equals its CL epoch time and
 that `BLOB_SCHEDULE` starts at `E`+2. It also asserts 1 < `E` < `E`+1 < `E`+2 (no shared epoch),
-`timestamp(N) < genesis_time`, and that `time(E)` to `time(E+2)` lie in the Jan 15–17 window with at
-least one day between `time(1)` and `time(E)`.
+`timestamp(N) < genesis_time`, and that `time(E)` to `time(E+2)` lie in the window of
+`fork-schedule.env` (Jan 2 to Jan 5, UTC) with at least one day between `time(1)` and `time(E)`.
+
+Planned values (D22), checked with `check_e_window`: `--genesis-time 1798858800` (Jan 2, 03:00:00 UTC, 10:00 WIB) and
+`--e-epoch 480` (Jan 3, 04:36:00 UTC, 11:36 WIB). For that genesis the check accepts `E` from 451 to 1741.
 
 `config.yaml`: mainnet preset, `SLOT_DURATION_MS: 6000`, `CONFIG_NAME` of our choice,
 `GENESIS_FORK_VERSION` and the later fork versions new (never the devnet's), fixed **before** any
@@ -402,7 +422,7 @@ validator key is created because every deposit signature commits to it (R19),
 `TERMINAL_TOTAL_DIFFICULTY: TD(N)`, `ALTAIR/BELLATRIX_FORK_EPOCH: 0`, `CAPELLA_FORK_EPOCH: 1`,
 `DENEB_FORK_EPOCH: E`, `ELECTRA_FORK_EPOCH: E+1`, `FULU_FORK_EPOCH: E+2`, `GLOAS` and later off, `DEPOSIT_CHAIN_ID`/`DEPOSIT_NETWORK_ID:
 1912`, `DEPOSIT_CONTRACT_ADDRESS`, `MIN_GENESIS_ACTIVE_VALIDATOR_COUNT: 63`, `MIN_GENESIS_TIME` and
-`GENESIS_DELAY` so that genesis lands about Jan 13.
+`GENESIS_DELAY` so that genesis lands on Jan 2 (`GENESIS_DELAY` only sets `MIN_GENESIS_TIME`, one day earlier; nothing waits for it).
 
 `genesis.ssz`: genesis state at Bellatrix whose `latest_execution_payload_header` is block `N`
 (`block_hash = hash(N)`, `state_root`, `receipts_root`, `logs_bloom`, `prev_randao = mixHash`,
@@ -771,8 +791,35 @@ guests really needs, and the battery time (about 37 minutes is the UPS's own est
    The list of calls comes from the 1.x app and CLI code, fixed before R2.
 5. **App 2.0 light mode** against the TLS gateways with the release-candidate pins: connects, pins
    match, balance and send work, beacon data shows.
-6. After `E`+1 (Prague): one new deposit through the deposit contract is processed (EIP-6110), and one
-   partial withdrawal request through 7002 is processed (a maintainer validator).
+6. After `E`+2: one deposit, one consolidation request and one partial withdrawal request are processed (section 4.9.1).
+
+#### 4.9.1 Deposit and request test on one genesis validator (proposed)
+
+The first version of this test sent a partial withdrawal request for a genesis validator. That proves nothing: their
+credentials are `0x01`, and `process_withdrawal_request` drops a partial request without `0x02` (compounding) credentials.
+The transaction would succeed and the beacon chain would ignore it. Checked against consensus-specs v1.6.0 (Electra) and
+EIP-7002/7251. The new test uses all three request types on **one** validator, without a 64th validator and without an exit, so the
+finality margin of section 4.6.1 does not change.
+
+| # | Transaction | What the chain must show |
+|---|---|---|
+| 1 | From `WITHDRAWAL_ADDRESS` to the 7251 contract: 96 bytes, the validator's public key **twice** (source = target), value ≥ the fee | the credentials change from `0x01` to `0x02`, the address stays (EIP-7251, `switch_to_compounding_validator`) |
+| 2 | A deposit of 1 CMU for the same public key, through the deposit contract, from any maintainer account | the deposit is in `pending_deposits`, then the balance grows by 1 CMU, a few epochs later once its slot is finalized (EIP-6110) |
+| 3 | When 2 is credited, from `WITHDRAWAL_ADDRESS` to the 7002 contract: 56 bytes, public key + amount in gwei (`uint64`, big-endian) = 0.5 CMU, value ≥ the fee | an entry in `pending_partial_withdrawals` (EIP-7002) |
+| 4 | none | after the entry's `withdrawable_epoch`, a block's withdrawals pay 0.5 CMU to `WITHDRAWAL_ADDRESS` |
+
+- **The fee** is what each contract returns to a call with empty input. Read it just before signing.
+- **Gas of step 2:** set the limit to 200,000 by hand. In Rehearsal 1, 23 of 63 deposits ran out of gas with a lower one.
+- **Never send amount 0 in step 3:** that is a full exit, and leaves 62 validators.
+- **Conditions of step 3** in the spec: the validator is active for at least 256 epochs (true from epoch 256, before `E`), its effective balance is
+  at least 32 CMU and its balance is above 32 CMU. Step 2 provides the excess. Without it the request is dropped without an error.
+- **Time:** the withdrawal is due 5 + 256 epochs after step 3, about 13 h 55 min. Steps 1 to 3 on Jan 3 finish it on Jan 4. Send step 3
+  by the evening of Jan 4, or it is not done before the go/no-go.
+- **What stays:** the change to `0x02` cannot be undone. This validator's rewards are no longer paid out by themselves, only on
+  request. Take one validator of `srv-a` and write its index down.
+- **Signing:** offline by the maintainers, as the funding batch. No script here builds these three transactions yet.
+- **Rollback:** their senders count in the `nonces` step of section 4.10. The deposit of step 2, sent again on PoW, would lock 1 CMU.
+- Run the same four steps on the devnet first. It has the same two contracts and the same 256-epoch values.
 
 ### 4.10 Rollback (item 10)
 
@@ -795,9 +842,9 @@ Rehearsal 2 runs `check --dry-run` on the three production servers, and `rollbac
 last step before the wipe.
 
 Rollback is lossless for users until the public relaunch, because until then only maintainer
-transactions (system-contract deploys) exist on the PoS chain. One cost stays: the 2,016 CMU of
+transactions (system-contract deploys and the test of section 4.9.1) exist on the PoS chain. One cost stays: the 2,016 CMU of
 genesis deposits remain locked in the deposit contract on the PoW chain, which has no withdrawal
-path (R21). **Point of no return: the public relaunch (~Jan 24)**, when RPC writes come back,
+path (R21). **Point of no return: the public relaunch (~Jan 6)**, when RPC writes come back,
 gateways accept user transactions and app 2.0 ships with the pins. After it, a rollback would drop
 users' PoS transactions and is not offered: `rollback.sh` refuses once `gateway.sh pos --relaunch` ran. Backups are kept until 30 days after relaunch.
 
@@ -810,11 +857,11 @@ Through the existing announcement feed, plus the channels the maintainers use:
 | Dec 23 | Date of the freeze; balances are kept; outside mining ends Dec 29; the 1.x local node stops working |
 | **Dec 29** | **End of mining for app users** (maintainer decision D13): from now on only the server miners produce blocks, until the freeze; stop the app's miner |
 | Dec 27–28 | Reminder with the new freeze date; transactions are refused after the freeze time; blocks mined after the freeze are discarded |
-| Dec 30 (freeze) | Chain paused at block `N`; balances stay visible; sends are refused until relaunch (the error reads "tx fee … exceeds the configured cap"); a send from the 1.x desktop app is lost; relaunch planned ~Jan 24 |
-| Weekly | Progress |
-| ~Jan 24 | Relaunch; update to app 2.0; what works in 1.x; CLI users set their RPC to a server address (below) |
+| Dec 30 (freeze) | Chain paused at block `N`; balances stay visible; sends are refused until relaunch (the error reads "tx fee … exceeds the configured cap"); a send from the 1.x desktop app is lost; relaunch planned ~Jan 6, later if the checks need more time |
+| Jan 3 | Progress. If the relaunch moves: the new date, at the latest on Jan 5, then weekly |
+| ~Jan 6 | Relaunch; update to app 2.0; what works in 1.x; CLI users set their RPC to a server address (below) |
 
-What 1.x users see Dec 30–Jan 24 (who reads what: Q-S2):
+What 1.x users see from Dec 30 to the relaunch (who reads what: Q-S2):
 
 - The mobile app, and the CLI with a saved server URL, show balances and history at `N` through
   the read-only RPC. Reads are briefly down during freeze steps 2–9. A send fails with the fee-cap
@@ -830,7 +877,7 @@ desktop app and its local node do not, because geth 1.10.26 cannot follow PoS: i
 app 2.0.
 
 **CLI users** (Q-S2): the CLI's default network `local` is the app's local node, which cannot
-follow the PoS chain. The relaunch announcement (~Jan 24) tells CLI users to point the CLI at a
+follow the PoS chain. The relaunch announcement (~Jan 6) tells CLI users to point the CLI at a
 server RPC address that the announcement gives:
 
 ```bash
@@ -882,7 +929,7 @@ Rehearsal 1 (Dec 22) gates:
 | Gate | Question | If it fails |
 |---|---|---|
 | G1 | 1.17.11 opens the 1.10 datadir; `hash(N)`, `stateRoot(N)` and samples equal | export/import (G2) |
-| G2 | export/import time and result; peak memory of one server's stack (geth 1.17 + beacon node `--supernode` + one validator client) | if > 3 h on `srv-c`, plan Dec 30–Jan 12 around it; if the memory peak does not fit in 8 GiB with room for the OS, raise `srv-b` further (D16) |
+| G2 | export/import time and result; peak memory of one server's stack (geth 1.17 + beacon node `--supernode` + one validator client) | if > 3 h on `srv-c`, plan Dec 30–Jan 1 around it, or move genesis; if the memory peak does not fit in 8 GiB with room for the OS, raise `srv-b` further (D16) |
 | G3 | genesis tool builds a Bellatrix state on `N` from deposit logs | build it with `lcli` sub-commands or a small spec-based script; re-test before R2 |
 | G4 | EL accepts the new fork fields on the existing DB (`geth init`) | path B always |
 | G5 | first PoS block `N+1` produced; Shanghai at epoch 1; four keyless deploys; Cancun, Prague, Osaka at `E`, `E`+1, `E`+2, each checked on both layers; finality | fix config; re-run |
@@ -908,7 +955,7 @@ epoch ≥ 256, and 14 hours since genesis. Rehearsal 1 failed G12 before that ti
 
 Rehearsal 2 (Dec 25–26) runs the final scripts end to end in the production order,
 every step timed. Its fresh copy contains the real deposit contract (R6) and no real deposit.
-Output: the step-time table that fixes the Dec 30–Jan 20 schedule, and a go/no-go.
+Output: the step-time table that fixes the Dec 30–Jan 5 schedule, and a go/no-go.
 
 R2 also dry-runs freeze steps 3–5 (section 4.2) on `srv-a`, `srv-b` and `srv-c`, read-only:
 
@@ -951,7 +998,7 @@ firewall rules of the rehearsal, checked by `rehearsal-wipe.sh --verify`. `srv-c
 | R1 | Tracked files use `srv-a`…`srv-c`; real names only in `host.env` and repository variables | Reviewers need the mapping; low |
 | R2 | 4788/2935/7002/7251 deployed after Shanghai, not before the freeze | If deployed pre-freeze: canonical addresses burnt forever, Prague can never activate on 1912 |
 | R3 | Beacon genesis at Bellatrix on `N`; Shanghai alone at epoch 1; Cancun, Prague and Osaka at `E`, `E`+1, `E`+2 | Chain does not start or forks at a fork epoch; found in R1, costs a re-render |
-| R4 | Private genesis ~Jan 13, `E` ~Jan 15–17, public relaunch ~Jan 24, app pins released only after `E`+2 is verified | Less time for the EL upgrade on slow hosts; a late contract moves `E` and maybe the relaunch |
+| R4 | Private genesis Jan 2, `E` Jan 3, public relaunch ~Jan 6, app pins released only after `E`+2 is verified | Less time for the EL upgrade on slow hosts; a late contract moves `E` and maybe the relaunch |
 | R5 | Rehearsal signs exactly one deployer transaction; throwaway key does the rest; one self-tx after each rehearsal | If more deployer txs are signed, one self-tx leaves the rest replayable on 1912 (nonce shift, keyless-sender funding, burn risk) |
 | R6 | Deposit contract deployed on real 1912 Dec 23–31, between R1 and R2 | R2 would not start from the production state; deposit address in pins wrong |
 | R7 | Keyless-sender guard every 5 minutes plus a daily report, from install to the freeze (PR #9) | A burn goes unseen until Prague fails |
@@ -1017,6 +1064,8 @@ Maintainer decisions (Dec 25):
 |---|---|
 | D20 | Target for the freeze: **Dec 30** instead of Jan 5, only if every precondition holds. "Jan 5" in the older decisions above means the freeze |
 | D21 | `WITHDRAWAL_ADDRESS` and one `DEPOSIT_FUNDERS` account supplied; their values are not in this public repository |
+| D22 | Genesis Jan 2, 10:00 WIB; `E` = 480 (Jan 3, 11:36 WIB); window Jan 2 to Jan 6, 00:00 UTC; public relaunch about Jan 6 if app 2.0 is ready and the verification passes, otherwise only the relaunch moves. If the freeze slips, genesis, `E` and the window move by the same number of days. Replaces the dates in D3 and D11 |
+| D23 | App phase 18 (delegation) is not a condition for app 2.0. The 7-day soak stays a condition for the relaunch |
 
 Still open:
 
@@ -1042,10 +1091,13 @@ Still open:
   second attempt therefore gets new versions for Altair to Fulu and new slashing DBs, with an unchanged
   `GENESIS_FORK_VERSION` (the deposits are signed with it). `rollback.sh open` sets the old stack aside, and
   `upgrade-el.sh` refuses versions that were used before. Open: a rehearsal on `srv-c` before any second attempt.
-- **O9** The dates after the freeze. `E_WINDOW_START` and `E_WINDOW_END` in `mainnet/config/fork-schedule.env` allow `E` only on
-  Jan 15–17. An earlier relaunch needs a new window first, and app 2.0 with its real pins.
+- **O9** ~~The dates after the freeze~~: decided on Dec 25 (D22). Open: app 2.0 with its real pins, and the soak (section 3.1).
 - **O10** The 1.x app shows the balances from the servers only from 1.11.0 on. That version must be released before the freeze,
-  and its built-in fallback text still names Jan 5.
+  with a built-in fallback text that names the new dates.
+- **O11** The request test of section 4.9.1: the maintainers' approval of the change to `0x02`, and a run on the devnet.
+- **O12** The soak runs before the final 1912 config and pins exist, but the app's design (section 6) wants a soak for each release
+  candidate. Proposed: the release candidate may differ from the soaked commit only in version, 1912 chain config, pins and
+  gateway list. Any other change in the node or validator code starts the 7 days again.
 
 ## 8. Script layout (written Dec 19–21)
 

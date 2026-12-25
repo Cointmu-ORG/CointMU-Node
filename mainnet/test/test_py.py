@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -202,12 +203,18 @@ class ChainConfig(unittest.TestCase):
         self.assertEqual(len(chain_config.check_forks(genesis, good, 2001)), 6)
 
     def test_e_window(self):
-        jan13 = 1799798400  # 2027-01-13T00:00:00Z
-        chain_config.check_e_window(jan13, 1000, 1002, "2027-01-15T00:00:00Z", "2027-01-18T00:00:00Z")
-        with self.assertRaises(SystemExit):
-            chain_config.check_e_window(jan13, 10, 12, "2027-01-15T00:00:00Z", "2027-01-18T00:00:00Z")
-        with self.assertRaises(SystemExit, msg="Osaka after the window"):
-            chain_config.check_e_window(jan13, 2249, 2251, "2027-01-15T00:00:00Z", "2027-01-18T00:00:00Z")
+        """The planned genesis and E (plan section 3) against the tracked window."""
+        env = (MAINNET / "config/fork-schedule.env").read_text()
+        window = [re.search(rf"^E_WINDOW_{key}=(\S+)$", env, re.M)[1] for key in ("START", "END")]
+        start = datetime.fromisoformat(window[0].replace("Z", "+00:00"))
+        genesis = int((start + timedelta(hours=3)).timestamp())  # 10:00 WIB on the first day of the window
+        for e_epoch in (451, 480, 1741):
+            chain_config.check_e_window(genesis, e_epoch, e_epoch + 2, *window)
+        for e_epoch, reason in ((10, "less than one day"), (450, "less than one day"), (1742, "outside the window")):
+            with self.assertRaisesRegex(SystemExit, reason, msg=str(e_epoch)):
+                chain_config.check_e_window(genesis, e_epoch, e_epoch + 2, *window)
+        with self.assertRaisesRegex(SystemExit, "outside the window", msg="E before the window"):
+            chain_config.check_e_window(genesis - 3 * chain_config.DAY_SECONDS, 480, 482, *window)
 
 
 class ForkVersions(unittest.TestCase):
