@@ -190,7 +190,7 @@ node only. No date is in the scripts.
 | # | Where | Command | Result |
 |---|---|---|---|
 | 1 | all | **Required: the offline key backup.** `scripts/backup.sh keys` lists the key files (paths only). The maintainers copy them to offline media themselves and check the copy. The backup in step 11 never contains a key, and a rollback needs the node keys | the maintainers confirm it for all three servers |
-| 2 | all | `scripts/freeze.sh --production check --offline-key-backup-done --deployer-nonce <n> <a.json> <b.json> <c.json>` | guard OK, 63 deposits verified, the deployer's nonce as expected, nothing pending. Then remove the guard's cron |
+| 2 | all | `scripts/freeze.sh --production check --offline-key-backup-done --deployer-nonce <n> <a.json> <b.json> <c.json>` | guard OK, 63 deposits verified, the deployer's nonce as expected, nothing pending, PM2 gives both apps 60 s to stop. Then remove the guard's cron |
 | 3 | all | `... --production gateway` | :8585 answers the migration error |
 | 4 | all | `... --production close-p2p` | P2P only between the three servers, IPv4 and IPv6; `H3` |
 | 5 | all | `... --production stop-miner` | this server mines no more; `H4` |
@@ -335,11 +335,14 @@ Plan section 4.8. Run as root. No date is in the scripts.
 | # | Where | Command | Result |
 |---|---|---|---|
 | 1 | all | Point `NODES` of the telemetry collector at geth 1.17's port, and remove the old ports | the collector reads the PoS chain |
-| 2 | all | `host/gateway.sh pos --relaunch` | :8585 serves geth 1.17, sends included. **The point of no return:** it writes `/var/lib/cointmu-mainnet/relaunched`, and `rollback.sh` refuses from then on |
+| 2 | all | `host/gateway.sh pos --relaunch` | :8585 serves geth 1.17, sends included. **The point of no return:** it writes `/var/lib/cointmu-mainnet/relaunched`, and `rollback.sh` refuses on this server from then on. **Once it ran on any server, there is no rollback on any of them** |
 | 3 | all | `host/tls-gateway.sh start` again, and the same clients in `ufw` | the gateway now allows the clients that the :8585 site allows |
 | 4 | all | `scripts/check-services.sh server` | chain, genesis, both fronts and telemetry |
 | 5 | a client machine | `scripts/check-services.sh client <the three endpoint files>` | every pin and allowlist, and one finalized root on all three |
 | 6 | `srv-a` | `scripts/readonly-node.sh --production --remove` | the read-only node is gone |
+
+The marker is per server: `rollback.sh` on a server without it does not know that another one was opened. Once
+`gateway.sh pos --relaunch` ran on **any** server, do not roll back **any** of them.
 
 Keep the marker file. Removing it does not bring a rollback back: users' transactions on the PoS chain would be lost.
 Each gateway allows a client 20 requests per second with bursts of 100, so wait 10 seconds between two runs of `check-services.sh`.
@@ -352,6 +355,9 @@ By hand, because no script here can reach these programs:
 
 ## Rollback runbook (only before the relaunch)
 
+**First check that `/var/lib/cointmu-mainnet/relaunched` exists on none of the three servers.** The marker is per server. Once
+`host/gateway.sh pos --relaunch` ran on any server, there is no rollback on any of them.
+
 Plan section 4.10. It brings PoW 1912 back from block `N`. Run as root. **All three servers finish a step before any
 server starts the next one.** The 2,016 CMU of the deposits stay locked. All commands are
 `scripts/rollback.sh --production <step>`, and each takes `--dry-run`.
@@ -359,7 +365,7 @@ server starts the next one.** The 2,016 CMU of the deposits stay locked. All com
 | # | Step | Result |
 |---|---|---|
 | 1 | `check` | frozen, both P2P firewalls on, the start scripts can take the pin |
-| 2 | `stop-pos` | the validator client is held first; `pos-txs-<server>.json` lists the PoS chain's transactions; the PoS stack is off, its data and slashing DB stay |
+| 2 | `stop-pos` | the validator client is held and the TLS gateway closed first, so that no transaction comes in after the list; `pos-txs-<server>.json` lists the PoS chain's transactions; the PoS stack is off, its data and slashing DB stay |
 | 3 | `restore --backup <dir>` | the archive is verified first, then the frozen datadirs are checked at `N` without a network. If a datadir fails, run it again with `--from-archive`: only that archive's chain data go in, and the old ones are kept next to them |
 | 4 | `start-node` | the old geth runs behind the firewall, with the other servers as peers |
 | 5 | `start-miner` | the old miner runs; a reboot starts both |
