@@ -73,20 +73,12 @@ check_time() {
   ((lag <= MAX_FINALITY_LAG_EPOCHS)) || die "finality is $lag epochs behind: wait for the server before this one, or give --without-finality <reason>"
 }
 
-# service <stop|start> <role> : through the unit where there is one, else the rehearsal's plain container.
-service() {
-  local unit="cointmu-$2@$pos_instance.service"
-  if systemctl is-enabled --quiet "$unit" 2> /dev/null; then run systemctl "$1" "$unit"
-  elif [[ "$1" == stop ]]; then run docker stop -t "$EL_STOP_SECONDS" "$(pos_name "$2")" > /dev/null
-  else run docker start "$(pos_name "$2")" > /dev/null; fi
-}
-
 # each <stop|start> <role> : on every instance that has the role.
 each() {
   local instance
   for instance in "${instances[@]}"; do
     pos_load "$instance"
-    ! has_role "$2" || service "$1" "$2"
+    ! has_role "$2" || pos_service "$1" "$2"
   done
 }
 

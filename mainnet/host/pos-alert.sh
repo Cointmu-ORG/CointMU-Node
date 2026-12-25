@@ -102,9 +102,10 @@ own_indices() {
 
 check_validators() {
   local node="${pos_vc_nodes%%,*}" indices epoch live want
-  indices="$(own_indices 2> /dev/null)" && epoch="$(head_epoch "$node")" && ((epoch > 0)) || return 0 # head and process alerts cover it
+  indices="$(own_indices 2> /dev/null)" && epoch="$(head_epoch "$node" 2> /dev/null)" && ((epoch > 0)) || return 0 # head and process alerts cover it
+  # Lighthouse answers 400 for an old epoch: no block comes then, and the head alert tells that.
   # shellcheck disable=SC2086 # one index per word
-  live="$(live_count "$node" "$((epoch - 1))" $indices)" || return 0
+  live="$(live_count "$node" "$((epoch - 1))" $indices 2> /dev/null)" || return 0
   want="$(wc -w <<< "$indices")"
   if ((live < want)); then condition validators "$live of $want validators live in epoch $((epoch - 1))"; else condition validators ""; fi
 }

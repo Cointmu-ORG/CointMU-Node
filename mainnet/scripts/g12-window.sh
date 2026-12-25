@@ -15,6 +15,7 @@
 set -euo pipefail
 source "$(dirname "$0")/lib.sh"
 source "$(dirname "$0")/lib-beacon.sh"
+source "$(dirname "$0")/lib-pos.sh"
 
 readonly CUSTODY_GROUPS=128
 # For the whole first sync committee period Lighthouse v8.3.3 serves a light client update that Nimbus
@@ -37,6 +38,7 @@ done
 require_root
 require_rehearsal_identity
 start_run_log "$REHEARSAL_LOG_DIR"
+pos_load r-b
 
 fw() { if ((DRY_RUN)); then "$FW" --dry-run "$@"; else "$FW" "$@"; fi; }
 
@@ -81,10 +83,18 @@ check_custody() {
   log "bn-b custodies $count groups from slot $slot"
 }
 
-# restart_bn2 loopback | <host IPv4>
+# restart_bn2 loopback | <host IPv4> : bn-b's unit always starts it on loopback. While the window is open
+# the unit is stopped and bn-b is a plain container; `close` hands it back.
 restart_bn2() {
+  if pos_unit_enabled bn; then pos_service stop bn; fi
   run docker stop -t "$CL_STOP_TIMEOUT_SECONDS" "$BN_CONTAINER" > /dev/null
-  start_bn2 "$1"
+  if [[ "$1" == loopback ]] && pos_unit_enabled bn; then
+    pos_service start bn
+    # The unit has no boot node: do not wait for the peers timer.
+    ((DRY_RUN)) || wait_until "$WAIT_SECONDS" "$POLL_SECONDS" "bn-b's trusted peers" "$MAINNET_DIR/host/pos-peers.sh" r-b
+  else
+    start_bn2 "$1"
+  fi
   ((DRY_RUN)) || wait_until "$WAIT_SECONDS" "$POLL_SECONDS" "bn-b API" bn_up "$bn2_url"
 }
 

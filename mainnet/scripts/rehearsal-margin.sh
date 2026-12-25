@@ -14,6 +14,7 @@
 #   rehearsal-margin.sh [--dry-run]
 set -euo pipefail
 source "$(dirname "$0")/lib.sh"
+source "$(dirname "$0")/lib-pos.sh"
 
 readonly OBSERVE_EPOCHS=4
 readonly RECOVERY_EPOCHS=10
@@ -31,6 +32,7 @@ done
 require_root
 require_rehearsal_host
 start_run_log "$REHEARSAL_LOG_DIR"
+pos_load "r-$DOWN_SET"
 bn_url="$(r_url "$R_BN_HTTP_PORT")"
 count="$MIN_GENESIS_ACTIVE_VALIDATOR_COUNT"
 if ((DRY_RUN)) && ! r_running "vc-$DOWN_SET"; then
@@ -83,10 +85,10 @@ if ((DRY_RUN)); then
   log "DRY-RUN: stop vc-$DOWN_SET, observe $OBSERVE_EPOCHS epochs; disable $(first_pubkey "$DISABLE_SET"), observe; re-enable, start vc-$DOWN_SET, observe up to $RECOVERY_EPOCHS"
   exit 0
 fi
-trap 'set_enabled true || true; r_running "vc-$DOWN_SET" || docker start "${R_CONTAINER_PREFIX}vc-$DOWN_SET" > /dev/null || true' EXIT
+trap 'set_enabled true || true; r_running "vc-$DOWN_SET" || pos_service start vc || true' EXIT
 baseline
 
-docker stop -t 120 "${R_CONTAINER_PREFIX}vc-$DOWN_SET" > /dev/null
+pos_service stop vc
 log "step=g11-one-down start (vc-$DOWN_SET stopped)"
 read -r f0 f1 < <(observe one-down "$OBSERVE_EPOCHS")
 ((f1 > f0)) && record "phase 1 one server down (42/63): PASS, finalized $f0 -> $f1" ||
@@ -101,7 +103,7 @@ lag=$(($(head_epoch "$bn_url") - f1))
   record "phase 2 41/63: FAIL, finality still advanced $f0 -> $f1"
 
 set_enabled true
-docker start "${R_CONTAINER_PREFIX}vc-$DOWN_SET" > /dev/null
+pos_service start vc
 trap - EXIT
 log "step=g11-recovery start"
 recovered=0

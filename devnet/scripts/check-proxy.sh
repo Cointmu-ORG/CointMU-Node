@@ -65,7 +65,7 @@ expect reaches POST "/eth/v1/validator/liveness/$epoch" '["0"]'
 expect reaches POST /eth/v1/beacon/states/head/validators '{"ids":["0"]}'
 expect reaches POST /eth/v1/beacon/states/head/validator_balances '["0"]'
 expect reaches POST /eth/v1/beacon/states/head/validator_identities '["0"]'
-expect reaches POST "/eth/v1/beacon/rewards/attestations/$((epoch - 2))" '["0"]'
+expect reaches POST "/eth/v1/beacon/rewards/attestations/$((epoch < 2 ? 0 : epoch - 2))" '["0"]'
 expect reaches POST /eth/v1/beacon/rewards/sync_committee/head '["0"]'
 
 echo "-- voluntary exit: the only write, small bodies only"

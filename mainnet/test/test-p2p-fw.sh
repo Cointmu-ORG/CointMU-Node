@@ -74,6 +74,7 @@ expect "and so does its --dry-run" 1 "no pm2-$geth_user.service" fw --dry-run ap
 expect "and loads nothing" 1 "is not loaded" fw check
 echo "pm2-$geth_user.service" > "$work/pm2-unit"
 expect "apply --dry-run prints the rules" 0 "tcp dport \{ 30303,30304 \} jump p2p_in" fw --dry-run apply
+expect "  and says that nothing was applied" 0 "P2P firewall NOT applied" fw --dry-run apply
 expect "and loads none" 1 "is not loaded" fw check
 there python3 -I "$work/probe.py" hold "$SERVER" "$P2P" "$STRANGER" "$work/go" > "$work/hold" & hold=$!
 until grep -q connected "$work/hold"; do sleep 0.1; done

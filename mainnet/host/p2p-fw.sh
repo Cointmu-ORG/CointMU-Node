@@ -167,7 +167,7 @@ case "$action" in
   apply)
     apply
     ((DRY_RUN)) || { check || die "P2P firewall check FAILED right after apply"; }
-    log "P2P firewall applied ($table)"
+    if ((DRY_RUN)); then log "DRY-RUN: P2P firewall NOT applied ($table)"; else log "P2P firewall applied ($table)"; fi
     ;;
   check)
     check || die "P2P firewall check FAILED ($table)"
@@ -175,6 +175,7 @@ case "$action" in
     ;;
   remove)
     remove
-    log "P2P firewall removed ($table): outside peers can connect again"
+    if ((DRY_RUN)); then log "DRY-RUN: P2P firewall NOT removed ($table)"
+    else log "P2P firewall removed ($table): outside peers can connect again"; fi
     ;;
 esac
