@@ -93,7 +93,7 @@ rehearsal_sets() {
 production_set() {
   [[ "$count" =~ ^[1-9][0-9]*$ ]] || die "--count must be a positive number"
   # shellcheck source=../config/deposits.env.example
-  source "$CONFIG_DIR/deposits.env" || die "$CONFIG_DIR/deposits.env missing (plan 4.6, due Jan 1)"
+  source "$CONFIG_DIR/deposits.env" || die "$CONFIG_DIR/deposits.env missing (plan 4.6)"
   require_address WITHDRAWAL_ADDRESS
   local funder
   for funder in ${DEPOSIT_FUNDERS:-}; do FUNDER="$funder" require_address FUNDER; done

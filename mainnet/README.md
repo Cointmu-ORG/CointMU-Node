@@ -95,7 +95,7 @@ those of plan section 5.
 | 15 | `scripts/verify.sh --rehearsal`, again with `--after-e` once epoch `E`+2 (Osaka) has started: it checks Cancun, Prague and Osaka each at its own epoch | 4.9 | G5 |
 | 16 | `scripts/rehearsal-margin.sh` | 4.6.1 | G11 |
 | 17 | `scripts/g12-window.sh open`, `test-machine/g12-nimbus.sh` on the test machine, `scripts/g12-window.sh close` (below) | 4.7 | G12 |
-| 18 | G6, G7, G9 by hand (see the PR checklist) | 4.6, 4.9 | G6, G7, G9 |
+| 18 | G6 (clean stop and restart), G7 (1.x RPC calls) and G9 (a fresh node syncs from slot 0) by hand: plan section 5 | 4.6, 4.9 | G6, G7, G9 |
 | 19 | `scripts/rehearsal-wipe.sh --yes --restart-prod-miner`, then `scripts/rehearsal-wipe.sh --verify` | 5 | — |
 
 After step 19 the maintainers send one self-transaction from the deployer on real 1912 with the
@@ -176,7 +176,7 @@ refuses a datadir upgraded for another `genesis.json`.
    `scripts/g12-window.sh check` on `srv-c`.
 4. `scripts/g12-window.sh close`, also when the test failed.
 
-## Production freeze runbook (Jan 5, all three servers)
+## Production freeze runbook (all three servers)
 
 Plan section 4.2. Run as root on `srv-a`, `srv-b` and `srv-c`. **All three servers finish a step before
 any server starts the next one**: the servers do not talk to each other, so the maintainers keep that
@@ -186,10 +186,17 @@ node only. No date is in the scripts.
 
 **Before the freeze day**
 
+- The same commit of this repository on all three servers, and `config/deposits.env` with `WITHDRAWAL_ADDRESS` and `DEPOSIT_FUNDERS`.
+- `/var/lib/cointmu-mainnet/deposit-contract.env` from `deploy-deposit.sh --verify ... --out`, the same on all three servers.
+- The 63 validator keys, created on their own servers (`scripts/init-validator-keys.sh --count 21`), and the 63 deposits, sent and
+  verified. Copy the three `deposits-<server>.json` files to every server: steps 2 and 8 read them.
 - Fill in the freeze lines of `config/host.env`: the same `MESH_SERVERS` and `SERVER_ETHERBASES` on all
   three servers, `NGINX_RPC_SITE`, `READONLY_UPSTREAM`, `PROD_MINER_DATADIR`.
 - `scripts/preflight.sh` passes. It also names a missing tool (`nft`, `zstd`, `rsync`).
-- `srv-a` has Docker (`host/install-docker.sh --check`): the read-only node runs there.
+- Every server has Docker (`host/install-docker.sh --check`) and the pinned images, pulled. On `srv-a` the read-only node needs them on
+  the freeze day.
+- `scripts/preflight.sh --pos` on every server. Before the freeze only the old geth and the missing firewall may fail.
+- On `srv-b`, a container: `HOST_NTP` read again less than 24 hours before each preflight.
 - Dry run on every server, which only reads: `scripts/freeze.sh --dry-run --production close-p2p`
   and `stop-miner`. The first lists the outside peers, says whether outside miners are active, and
   shows that the server's kernel accepts the firewall rules (important on `srv-b`, a container) and
