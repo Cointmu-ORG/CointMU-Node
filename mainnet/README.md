@@ -205,7 +205,7 @@ node only. No date is in the scripts.
 
 | # | Where | Command | Result |
 |---|---|---|---|
-| 1 | all | **Required: the offline key backup.** `scripts/backup.sh keys` lists the key files (paths only). The maintainers copy them to offline media themselves and check the copy. The backup in step 11 never contains a key, and a rollback needs the node keys | the maintainers confirm it for all three servers |
+| 1 | all | **Required: the offline key backup.** `scripts/backup.sh keys` lists the key files (paths only), the validator mnemonic among them. The maintainers copy them to offline media themselves and compare the `sha256sum` of each copy with the original; a mnemonic on paper is read back word by word. The backup in step 11 never contains a key, and a rollback needs the node keys | the maintainers confirm it for all three servers |
 | 2 | all | `scripts/freeze.sh --production check --offline-key-backup-done --deployer-nonce <n> <a.json> <b.json> <c.json>` | guard OK, 63 deposits verified, the deployer's nonce as expected, nothing pending, PM2 gives both apps 60 s to stop. Then remove the guard's cron |
 | 3 | all | `... --production gateway` | :8585 answers the migration error |
 | 4 | all | `... --production close-p2p` | P2P only between the three servers, IPv4 and IPv6; `H3` |

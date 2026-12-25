@@ -2,7 +2,8 @@
 # Backup of one frozen server (migration plan 4.2 steps 10 to 12). Key files are never opened and
 # never archived: only the files named below go in, and the finished archives are listed and refused
 # if a key file name shows up. The maintainers back the keys up offline themselves, before the freeze.
-#   backup.sh keys                      lists the key files' paths (names only) for that offline backup
+#   backup.sh keys                      lists the key files' paths (names only) for that offline backup:
+#                                       node keys, validator mnemonic, the TLS gateway's spare key
 #   backup.sh [--dry-run] create [--out <dir>]
 #       after `freeze.sh --production stop`: <datadir>.tar.zst for the node and the miner (chaindata,
 #       static peers), kit.tar.zst (scripts, PM2 ecosystem, genesis, geth binary, nginx site),
@@ -64,6 +65,15 @@ list_keys() {
   local path
   log "back these up offline, from $PROD_DIR (a rollback needs the node keys; nothing here opens them):"
   while read -r path; do printf '%s\n' "$PROD_DIR/$path"; done <<< "$(key_paths)"
+  list_validator_secrets
+}
+
+# list_validator_secrets : outside PROD_DIR. The mnemonic is the only way to rebuild this server's 21 keys.
+list_validator_secrets() {
+  local mnemonic="$MAINNET_SECRETS_DIR/keys/mnemonic.txt" spare="$MAINNET_SECRETS_DIR/tls/spare-key.pem"
+  if [[ -s "$mnemonic" ]]; then printf '%s\n' "$mnemonic"
+  else log "WARN: no $mnemonic: the validator keys are not created yet (init-validator-keys.sh). List again afterwards"; fi
+  if [[ -s "$spare" ]]; then printf '%s\n' "$spare"; fi
 }
 
 # no_keys_in <archive> : the last guard, on the finished file.

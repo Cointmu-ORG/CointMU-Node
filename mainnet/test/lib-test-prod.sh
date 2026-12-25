@@ -10,6 +10,7 @@ cp -R "$mainnet" "$work/repo/mainnet"
 cp "$mainnet/../genesis.json" "$work/repo/"
 patched="$work/repo/mainnet" state="$work/server/state" prod="$work/server/prod"
 sed -i -e 's/^require_root() {$/&\n  return 0/' -e "s#^readonly MAINNET_STATE_DIR=.*#readonly MAINNET_STATE_DIR=$state#" \
+  -e "s#^readonly MAINNET_SECRETS_DIR=.*#readonly MAINNET_SECRETS_DIR=$work/secrets#" \
   -e "s#^readonly MAINNET_LOG_DIR=.*#readonly MAINNET_LOG_DIR=$work/logs#" "$patched/scripts/lib.sh"
 sed -i "s#^readonly READONLY_DIR=.*#readonly READONLY_DIR=$work/readonly#" "$patched/scripts/lib-freeze.sh"
 printf '#!/usr/bin/env bash\n[[ ! -e "%s/guard-alert" ]]\n' "$work" > "$patched/guard/guard-keyless.sh"
