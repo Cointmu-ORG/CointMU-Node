@@ -61,6 +61,9 @@ load_deposit_env() {
 do_check() {
   ((keys_backed_up)) || die "back up the key files offline first (list: backup.sh keys), then add --offline-key-backup-done"
   require_set nonce GUARD_ENV DEPLOYER_ADDRESS
+  # Now, not at stop-miner: there the RPC front and P2P are closed already.
+  require_stop_time "$PROD_MINER_APP"
+  require_stop_time "$PROD_NODE_APP"
   source "$MAINNET_DIR/scripts/lib-batch.sh"
   require_chain_1912 "$PROD_RPC_URL"
   GUARD_ENV="$GUARD_ENV" "$MAINNET_DIR/guard/guard-keyless.sh" --no-post || die "keyless-sender guard not OK (plan 4.5.1)"

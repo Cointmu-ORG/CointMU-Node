@@ -83,9 +83,9 @@ EOF
 mkdir -p "$work/pm2" "$work/pm2-logs"
 stub "$work/prod-bin/pm2" << EOF
 #!/usr/bin/env bash
-apps() { for f in "$work"/pm2/*; do n="\$(basename "\$f")"; printf '%s{%s"name":"%s",%s"status":"%s"%s}' "\$sep" "\$1" "\$n" "\$2" "\$(cat "\$f")" "\${3//@/\$n}"; sep=,; done; }
+apps() { for f in "$work"/pm2/*; do n="\$(basename "\$f")"; t="\$(cat "$work/kill-timeout.\$n" 2> /dev/null || cat "$work/kill-timeout" 2> /dev/null || echo 60000)"; e="\${3//@/\$n}"; printf '%s{%s"name":"%s",%s"status":"%s"%s}' "\$sep" "\$1" "\$n" "\$2" "\$(cat "\$f")" "\${e//%T/\$t}"; sep=,; done; }
 case "\$1" in
-  jlist) echo "[\$(apps '' '"pm2_env":{' ",\"pm_err_log_path\":\"$work/pm2-logs/@\",\"pm_exec_path\":\"$prod/start-@.sh\",\"kill_timeout\":\$(cat "$work/kill-timeout" 2> /dev/null || echo 60000)}")]" ;;
+  jlist) echo "[\$(apps '' '"pm2_env":{' ",\"pm_err_log_path\":\"$work/pm2-logs/@\",\"pm_exec_path\":\"$prod/start-@.sh\",\"kill_timeout\":%T}")]" ;;
   save) [[ -e "$work/pm2-save-broken" ]] || echo "[\$(apps '' '' '')]" > "$work/home/.pm2/dump.pm2" ;;
   start) echo online > "$work/pm2/\$2"; touch "$work/geth-running" ;;
   stop)

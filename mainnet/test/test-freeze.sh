@@ -67,6 +67,12 @@ expect "an unknown step is refused" 1 "usage" freeze thaw
 expect "gateway refuses before check" 1 "step 'check' is not done" freeze gateway
 expect "check refuses without the offline key backup" 1 "back up the key files offline first" freeze check --deployer-nonce 2 "$fixture"
 expect "check refuses a wrong deployer nonce" 1 "is 2 on the chain, not 1" freeze check --offline-key-backup-done --deployer-nonce 1 "$fixture"
+# The node alone is wrong, then the miner alone: check must look at both.
+for app in cointmu-node cointmu-miner; do
+  echo 1600 > "$work/kill-timeout.$app"
+  expect "check refuses when PM2 would kill $app too early" 1 "kills $app after 1600 ms" freeze check --offline-key-backup-done --deployer-nonce 2 "$fixture"
+  rm "$work/kill-timeout.$app"
+done
 touch "$work/guard-alert"
 expect "check refuses when the keyless guard is not OK" 1 "guard not OK" freeze check --offline-key-backup-done --deployer-nonce 2 "$fixture"
 rm "$work/guard-alert"
