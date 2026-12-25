@@ -4,8 +4,8 @@
 #   rollback.sh [--dry-run] --production <step>
 #   check       frozen, both P2P firewalls on, the start scripts can take the pin. --dry-run also works
 #               before the freeze: run it on every server in Rehearsal 2
-#   stop-pos [--pos-txs-unreadable]   holds the validator client, lists sender and nonce of every PoS
-#               transaction (pos-txs-<server>.json), stops and disables the PoS stack. Data stay
+#   stop-pos [--pos-txs-unreadable]   holds the validator client, removes the TLS gateway, lists sender and
+#               nonce of every PoS transaction (pos-txs-<server>.json), stops and disables the PoS stack. Data stay
 #   restore --backup <dir> [--from-archive]   verifies the archive first, then checks the frozen datadirs at
 #               N without a network. --from-archive, only when that failed: chain data from the archive
 #   start-node  the old geth, with the other two servers as its only peers
@@ -94,14 +94,15 @@ collect_pos_txs() {
 
 do_stop_pos() {
   local left
-  if ((DRY_RUN)); then log "DRY-RUN: hold the validator client, list the PoS transactions, stop and disable the PoS stack"; return; fi
+  if ((DRY_RUN)); then log "DRY-RUN: hold the validator client, remove the TLS gateway, list the PoS transactions, stop and disable the PoS stack"; return; fi
   if pos_installed; then
     "$MAINNET_DIR/host/pos-vc.sh" mainnet hold "rollback to PoW"
     systemctl stop cointmu-vc@mainnet
+    # Before the list: a transaction that the gateway accepts after it would be in no server's list.
+    "$MAINNET_DIR/host/tls-gateway.sh" remove
   fi
   collect_pos_txs
   if ! pos_installed; then return; fi
-  "$MAINNET_DIR/host/tls-gateway.sh" remove
   "$MAINNET_DIR/host/pos-units.sh" remove mainnet
   left="$(docker ps --format '{{.Names}}' --filter 'name=^cmu-pos-')" || die "docker does not answer"
   [[ -z "$left" ]] || die "still running: $left"

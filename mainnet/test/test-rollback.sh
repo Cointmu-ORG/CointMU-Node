@@ -93,10 +93,10 @@ expect "check" 0 "can take the pin" rollback check
 # ---- stop-pos ----------------------------------------------------------------------------------------
 echo '{}' > "$work/scenario2.json.off"; mv "$work/scenario2.json" "$work/scenario2.json.on"; mv "$work/scenario2.json.off" "$work/scenario2.json"
 expect "stop-pos stops nothing when the transactions cannot be read" 1 "go on with --pos-txs-unreadable" rollback stop-pos
-expect "only the validator client is held" 1 "" grep -qE "pos-units|tls-gateway" "$work/calls"
+expect "the gateway was closed before that read, and the PoS stack still runs" 0 "^pos-vc mainnet hold rollback to PoW,tls-gateway remove,$" bash -c "tr '\n' ',' < '$work/calls'"
 mv "$work/scenario2.json.on" "$work/scenario2.json"
 expect "stop-pos" 0 "slashing DB stay" rollback stop-pos
-expect "holds the validator client, then removes gateway and units" 0 "^pos-vc mainnet hold rollback to PoW,.*tls-gateway remove,pos-units remove mainnet,$" bash -c "tr '\n' ',' < '$work/calls'"
+expect "holds the validator client, removes the gateway, and the units last" 0 "^pos-vc mainnet hold rollback to PoW,.*tls-gateway remove,pos-units remove mainnet,$" bash -c "tr '\n' ',' < '$work/calls'"
 list="$state/pos-txs-srv-a.json"
 expect "the list has the mined, the pending and the queued transaction" 0 "^3 mined,pending,queued$" python3 -I -c '
 import json, sys

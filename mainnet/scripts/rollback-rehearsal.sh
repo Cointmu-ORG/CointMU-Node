@@ -36,6 +36,7 @@ pinned_block=$((n + 1))
 
 collect() {
   local pool
+  "$MAINNET_DIR/host/tls-gateway.sh" --rehearsal remove # as in production: nothing new comes in after the list
   [[ ! -s "$LIST" ]] || { log "keeping $LIST"; return; }
   pool="$(geth_attach "$pos_geth_name" 'JSON.stringify(txpool.content)')" || die "geth 1.17 does not answer"
   python3 -I "$PY_DIR/replay_nonces.py" collect --rpc "$pos_el_url" --after "$n" --server srv-c --out "$LIST" <<< "$pool"
@@ -46,7 +47,6 @@ stop_pos() {
   if [[ -n "$(find /etc/systemd/system -path '*.wants/cointmu-*@r-[abc].*' -print -quit 2> /dev/null)" ]]; then
     "$MAINNET_DIR/host/pos-units.sh" remove "${REHEARSAL_INSTANCES[@]}"
   fi
-  "$MAINNET_DIR/host/tls-gateway.sh" --rehearsal remove
   for instance in "${REHEARSAL_INSTANCES[@]}"; do
     pos_load "$instance"
     for role in vc bn geth; do
