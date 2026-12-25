@@ -8,8 +8,8 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 devnet="$here/.."
 work="$(mktemp -d)"
-nginx_pid="" fake_pid=""
-trap 'kill $nginx_pid $fake_pid 2> /dev/null || true; wait; rm -rf "$work"' EXIT
+nginx_pid="" fake_pid="" early_pid=""
+trap 'kill $nginx_pid $fake_pid $early_pid 2> /dev/null || true; wait; rm -rf "$work"' EXIT
 
 readonly EXIT_PATH=/eth/v1/beacon/pool/voluntary_exits
 readonly HTTP_FRONT=http://127.0.0.1:18080
@@ -38,6 +38,18 @@ result() {
 python3 -I "$here/fake-beacon.py" "$work/port" "$work/requests" &
 fake_pid=$!
 wait_for "fake beacon" test -s "$work/port"
+
+# Right after genesis there is no epoch - 2. Without nginx: only the path that it asks for counts.
+for slot in 0 63 64; do
+  rm -f "$work/early-port" "$work/early"
+  python3 -I "$here/fake-beacon.py" "$work/early-port" "$work/early" "$slot" &
+  early_pid=$!
+  wait_for "fake beacon at slot $slot" test -s "$work/early-port"
+  "$devnet/scripts/check-proxy.sh" "http://127.0.0.1:$(< "$work/early-port")" > /dev/null || true
+  result "at slot $slot the rewards of epoch 0 are asked for" \
+    "$(grep -o 'rewards/attestations/[^ ]*' "$work/early" | sort -u)" "rewards/attestations/0"
+  kill "$early_pid"
+done
 
 mkdir -p "$work/conf.d" "$work/tls" "$work/tmp"
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
