@@ -188,6 +188,11 @@ echo 'geth --nodekey ./boot.key' > "$prod/start-node.sh"
 chmod 000 "$prod/boot.key" "$prod/miner.key" # a read of these would fail
 expect "backup keys lists the node keys" 0 "$prod/boot.key" backup keys
 expect "and the keystore" 0 "$prod/node-data/keystore/UTC--1" backup keys
+expect "and says that the validator mnemonic is missing" 0 "WARN: no $work/secrets/keys/mnemonic.txt" backup keys
+mkdir -p "$work/secrets/keys"; echo "$CANARY" > "$work/secrets/keys/mnemonic.txt"
+expect "or names it" 0 "^$work/secrets/keys/mnemonic.txt$" backup keys
+cp "$work/out" "$work/out.keys"
+expect "without its content" 1 "" grep -q "$CANARY" "$work/out.keys"
 touch "$work/geth-running"
 expect "backup refuses while geth runs" 1 "copy of a running database" backup create --out "$work/backup"
 rm "$work/geth-running"
