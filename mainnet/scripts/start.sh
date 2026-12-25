@@ -156,7 +156,9 @@ start_vcs() {
   done
 }
 
-first_pos_block() { (($(el_head "$R_EL117_HTTP_PORT") > n || $(el_head "$R_EL117B_HTTP_PORT") > n)); }
+# above_n <http port> : also false while that geth does not answer, as when the units take over.
+above_n() { local head; head="$(el_head "$1")" && ((head > n)); }
+first_pos_block() { above_n "$R_EL117_HTTP_PORT" || above_n "$R_EL117B_HTTP_PORT"; }
 
 step copy-second-datadir copy_second_datadir
 step jwt-secret jwt_secret

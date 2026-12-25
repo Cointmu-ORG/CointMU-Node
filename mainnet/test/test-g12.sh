@@ -274,6 +274,23 @@ expect "stop vc-c without a unit" 0 "^stop -t [0-9]+ cmu-r1-vc-c$" service_call 
 expect "start vc-c without a unit" 0 "^start cmu-r1-vc-c$" service_call start
 expect "G11 never calls docker by itself" 1 "" grep -nE 'docker (stop|start|run)' "$mainnet/scripts/rehearsal-margin.sh"
 
+# ---- start.sh while a geth does not answer ---------------------------------------------------------
+# first_pos <head 1> <head 2> : "" stands for a geth that is down.
+first_pos() {
+  (
+    set -euo pipefail
+    # shellcheck disable=SC2034 # read by the two functions of start.sh
+    n=100 R_EL117_HTTP_PORT=1 R_EL117B_HTTP_PORT=2 heads=("" "$1" "$2")
+    el_head() { [[ -n "${heads[$1]}" ]] && echo "${heads[$1]}"; }
+    eval "$(grep -E '^(above_n|first_pos_block)\(\)' "$mainnet/scripts/start.sh")"
+    first_pos_block
+  )
+}
+expect "block N+1 on the second geth while the first is down" 0 "" first_pos "" 101
+expect "no block N+1 yet" 1 "" first_pos 100 100
+both_down() { ! first_pos "" "" && ! first_pos "" "" 2>&1 | grep "syntax error"; }
+expect "both down: not yet, and no syntax error" 0 "" both_down
+
 # ---- the production user's PM2 (nvm: node is on no default PATH) -----------------------------------
 printf '#!/usr/bin/env fake-node\n' > "$work/pm2-bin/pm2"
 prod() { (source "$mainnet/scripts/lib.sh" && prod_apps); }
