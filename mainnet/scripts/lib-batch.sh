@@ -8,6 +8,9 @@ readonly BATCH_GAS_PRICE_WEI=3000000000
 # The creation took 2,146,480 by eth_estimateGas (plan 4.5).
 readonly DEPOSIT_CONTRACT_GAS_LIMIT=2500000
 
+# So many blocks on top, and a block or a nonce on PoW counts as final (the servers mine alone then).
+readonly CONFIRMATIONS=12
+
 # require_chain_1912 <rpc url>
 require_chain_1912() { [[ "$(rpc "$1" eth_chainId)" == "$CHAIN_ID_1912" ]] || die "$1 is not chain 1912"; }
 
