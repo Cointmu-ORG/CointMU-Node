@@ -8,6 +8,7 @@
 # Usage: check-proxy.sh [beacon url] [spki pin] [rpc url]
 #   check-proxy.sh                                      HTTP beacon proxy, http://$HOST_IP:$BEACON_PORT
 #   check-proxy.sh https://<host>:8589 <pin> https://<host>:8588
+# CHAIN_ID_HEX=0x778 for a gateway of 1912 (mainnet/scripts/check-services.sh); the default is the devnet.
 # Without a beacon url it reads HOST_IP and BEACON_PORT from config/host.env.
 set -uo pipefail
 
@@ -17,7 +18,7 @@ HOST_ENV_FILE="$(dirname "$0")/../config/host.env"
 readonly BASE="${1:-http://${HOST_IP:?pass the beacon url, or create config/host.env}:${BEACON_PORT:?BEACON_PORT missing in config/host.env}}"
 readonly PIN="${2:-}"
 readonly RPC="${3:-}"
-readonly DEVNET_CHAIN_ID_HEX=0x4ab9
+readonly CHAIN_ID_HEX="${CHAIN_ID_HEX:-0x4ab9}"
 failures=0
 # Self-signed: curl skips CA checks and verifies the SPKI pin instead.
 tls=()
@@ -122,7 +123,7 @@ check() {
 }
 
 rpc_chain_id() {
-  grep -q "\"result\":\"$DEVNET_CHAIN_ID_HEX\"" <<< "$(curl -s -m 8 "${tls[@]}" \
+  grep -q "\"result\":\"$CHAIN_ID_HEX\"" <<< "$(curl -s -m 8 "${tls[@]}" \
     -H 'Content-Type: application/json' \
     --data '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' "$RPC")"
 }
@@ -132,7 +133,7 @@ if [[ -n "$PIN" ]]; then
   check "beacon TLS 1.1 refused" bash -c "! curl -s -m 8 --insecure --tlsv1.1 --tls-max 1.1 '$BASE/eth/v1/node/version'"
   check "beacon wrong pin refused" bash -c "! curl -s -m 8 --insecure --pinnedpubkey sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= '$BASE/eth/v1/node/version'"
   if [[ -n "$RPC" ]]; then
-    check "rpc eth_chainId $DEVNET_CHAIN_ID_HEX" rpc_chain_id
+    check "rpc eth_chainId $CHAIN_ID_HEX" rpc_chain_id
     check "rpc GET is 405" bash -c "[[ \$(curl -s -m 8 -o /dev/null -w '%{http_code}' ${tls[*]} '$RPC') == 405 ]]"
   fi
 fi
