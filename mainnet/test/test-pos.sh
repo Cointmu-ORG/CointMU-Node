@@ -183,6 +183,12 @@ fires() {
 }
 fires "finality" "finality is 5 epochs behind" 'change "s[\"beacon\"][\"/eth/v1/beacon/states/head/finality_checkpoints\"][\"data\"][\"finalized\"][\"epoch\"] = \"95\""' healthy
 fires "a validator that is not live" "0 of 1 validators live" 'change "s[\"beacon\"][\"/eth/v1/validator/liveness/99\"][\"data\"][0][\"is_live\"] = False"' healthy
+fires "no block for hours, so liveness has no answer for the old epoch" "finality is 5 epochs behind" \
+  'change "s[\"beacon\"].pop(\"/eth/v1/validator/liveness/99\", None); s[\"beacon\"][\"/eth/v1/beacon/states/head/finality_checkpoints\"][\"data\"][\"finalized\"][\"epoch\"] = \"95\""' healthy
+change 's["beacon"].pop("/eth/v1/validator/liveness/99", None)'
+expect "  a run without that answer" 0 "" alert; cp "$work/out" "$work/alert-log"
+expect "  leaves no Python traceback in the alert log" 1 "" grep Traceback "$work/alert-log"
+healthy
 fires "geth down" "cmu-pos-geth does not run" 'container cmu-pos-geth false 1' healthy
 fires "a held validator client" "cmu-pos-vc does not run, HELD: .*operator: by hand" 'container cmu-pos-vc false 1; vc hold "by hand" > /dev/null' 'healthy; rm -f "$sd/vc.hold"'
 fires "a validator client that just exited 1" "cmu-pos-vc does not run, HELD: .*the validator client failed \(exit 1\)" \
