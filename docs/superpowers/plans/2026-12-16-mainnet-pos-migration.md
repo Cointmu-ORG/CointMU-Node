@@ -224,9 +224,10 @@ the maintainers move them to the treasury. The plan never signs with the treasur
 | Dec 30–Jan 1 | Backup copies and restore test finished; chain config and `genesis.ssz` rendered from the deposit logs; EL upgrade on the three servers; nodes, peers and validator clients started. All of it is done by the evening of Jan 1; app pin PR prepared |
 | **Jan 2, 10:00 WIB** | Beacon genesis (private). Shanghai at epoch 1, 10:03:12. The maintainers sign the funding batch offline; the four system contracts are deployed and verified |
 | Jan 2, evening | Contracts verified, or decide to move `E`. `move-e.sh` must start on the last server by Jan 3, 09:36 WIB (2 hours before `E`) |
+| Before Jan 3, 10:00 WIB | Latest start of the 48-hour app soak (section 3.1). Planned start: Dec 29 |
 | **Jan 3, 11:36 WIB** | Epochs `E` = 480 to `E`+2: Cancun, Prague 11:39:12, Osaka 11:42:24. `verify.sh --after-e`, then the request test (section 4.9 item 6). Final app pins |
-| Jan 4–5 | Verification (section 4.9); app 2.0 release candidate with final pins. The 7-day soak ends by Jan 5 (section 3.1) |
-| Jan 5 | Go/no-go for the relaunch |
+| Jan 4–5 | Verification (section 4.9); app 2.0 release candidate with final pins. The 48-hour app soak has passed before the go/no-go (section 3.1) |
+| Jan 5, 10:00 WIB | Go/no-go for the relaunch |
 | **~Jan 6** | Public relaunch: the read-only node retired, RPC served by 1.17 with writes, gateways open, app 2.0 released, announcement. **Point of no return** |
 | After relaunch | Further servers join through normal deposits |
 
@@ -241,7 +242,14 @@ rollback stays possible (section 4.10).
 
 - Section 4.9 passed after `E`+2.
 - App 2.0 is ready: phase 19 done, the review of phase 3 closed, and the final 1912 chain config, pins and gateway list built in.
-- The app's **7-day soak** of one validator on the devnet has passed. It must start by Dec 29 to end by Jan 5.
+- The app's **48-hour soak** has passed (D24): one validator, run by the app in full mode on an Ubuntu machine, against the devnet.
+  - The clock starts when the validator attests, not when it is deposited. **Latest start: Jan 3, 10:00 WIB**, for the go/no-go on
+    Jan 5, 10:00 WIB. That leaves no room for a restart. The planned start on Dec 29 does.
+  - A change to node or validator code after the start restarts the 48 hours. New versions of the pinned geth or Nimbus count as
+    such a change. The version number, the 1912 chain config, pins and the gateway list do not (O12).
+  - The soak keeps running after the 48 hours, and findings are fixed as they come. A fix in node or validator code that goes
+    into the release restarts the 48 hours. Otherwise it ships in the next release.
+- In app 2.0, running a validator is marked **beta**, with a warning (D24).
 - App phase 18 (delegation) is **not** a condition: the staking pool comes after the relaunch (D6).
 
 ## 4. Steps
@@ -1065,7 +1073,8 @@ Maintainer decisions (Dec 25):
 | D20 | Target for the freeze: **Dec 30** instead of Jan 5, only if every precondition holds. "Jan 5" in the older decisions above means the freeze |
 | D21 | `WITHDRAWAL_ADDRESS` and one `DEPOSIT_FUNDERS` account supplied; their values are not in this public repository |
 | D22 | Genesis Jan 2, 10:00 WIB; `E` = 480 (Jan 3, 11:36 WIB); window Jan 2 to Jan 6, 00:00 UTC; public relaunch about Jan 6 if app 2.0 is ready and the verification passes, otherwise only the relaunch moves. If the freeze slips, genesis, `E` and the window move by the same number of days. Replaces the dates in D3 and D11 |
-| D23 | App phase 18 (delegation) is not a condition for app 2.0. The 7-day soak stays a condition for the relaunch |
+| D23 | App phase 18 (delegation) is not a condition for app 2.0. The soak stays a condition for the relaunch (its length: D24) |
+| D24 | The app soak takes 48 hours instead of 7 days, in full mode on Ubuntu against the devnet, and stays a condition for the relaunch. It keeps running afterwards. A change to node or validator code after the start restarts the 48 hours. Running a validator from the app ships in 2.0, marked beta with a warning |
 
 Still open:
 
@@ -1095,9 +1104,8 @@ Still open:
 - **O10** The 1.x app shows the balances from the servers only from 1.11.0 on. That version must be released before the freeze,
   with a built-in fallback text that names the new dates.
 - **O11** The request test of section 4.9.1: the maintainers' approval of the change to `0x02`, and a run on the devnet.
-- **O12** The soak runs before the final 1912 config and pins exist, but the app's design (section 6) wants a soak for each release
-  candidate. Proposed: the release candidate may differ from the soaked commit only in version, 1912 chain config, pins and
-  gateway list. Any other change in the node or validator code starts the 7 days again.
+- **O12** ~~What may change between the soaked commit and the release candidate~~: decided on Dec 25 (D24). A change to node or
+  validator code restarts the 48 hours. The final 1912 chain config, pins and gateway list, which exist only after `E`+2, do not.
 
 ## 8. Script layout (written Dec 19–21)
 
