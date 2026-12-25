@@ -303,7 +303,10 @@ printf '#!/usr/bin/env bash\nexit 1\n' > "$work/apt-bin/dpkg-query"
 printf '#!/usr/bin/env bash\necho amd64\n' > "$work/apt-bin/dpkg"
 chmod +x "$work/apt-bin/"*
 sed -i "s/^DOCKER_APT_GPG_FILE_SHA256=.*/DOCKER_APT_GPG_FILE_SHA256=$(echo test-key | sha256sum | cut -d' ' -f1)/" "$work/config/docker.env"
-docker_dry_run() { APT_ID="$(. /etc/os-release && echo "$ID")" PATH="$work/apt-bin:$PATH" "$mainnet/host/install-docker.sh" --dry-run; }
+# This host may have Docker and its own daemon.json (CI's runner does).
+cp -R "$mainnet" "$work/docker-kit"
+sed -i "s#^readonly DAEMON_JSON=.*#readonly DAEMON_JSON=$work/daemon.json#" "$work/docker-kit/host/install-docker.sh"
+docker_dry_run() { APT_ID="$(. /etc/os-release && echo "$ID")" PATH="$work/apt-bin:$PATH" "$work/docker-kit/host/install-docker.sh" --dry-run; }
 expect "install-docker finds the pinned versions in a long list" 0 \
   "docker-ce=5:29.10.2-1~.* docker-ce-cli=5:29.10.2-1~.* containerd.io=2.4.3-1~" docker_dry_run
 expect "install-docker refuses a bad option" 1 "usage" "$mainnet/host/install-docker.sh" --no-such-option
