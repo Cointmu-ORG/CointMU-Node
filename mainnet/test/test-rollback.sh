@@ -206,6 +206,22 @@ expect "nonces refuses an unsigned batch" 1 "give the signer's output" nonces --
 pow 23 0 4 0x3782dace9d90000
 expect "nonces refuses while a keyless sender can deploy" 1 "holds 0.25 CMU or more on PoW" nonces
 pow 23 0 4
+# Right after `pin`: the states since N are lost, but N itself is on the disk. Every wait brings one block.
+python3 -I -c 'import json, sys; p = sys.argv[1]; s = json.load(open(p)); s["lost_states"] = [12, 21]; json.dump(s, open(p, "w"))' "$work/scenario.json"
+cat > "$work/bin/sleep" << EOF
+#!/usr/bin/env python3
+import json
+s = json.load(open("$work/scenario.json"))
+s["block_number"] = hex(int(s["block_number"], 16) + 1)
+json.dump(s, open("$work/scenario.json", "w"))
+EOF
+chmod +x "$work/bin/sleep"
+expect "nonces right after the restart" 1 "$USER_1 must still use nonces 4 to 5" nonces
+cp "$work/out" "$work/out.wait"
+expect "  waits for new blocks" 0 "waiting for up to 12 new blocks" cat "$work/out.wait"
+expect "  until the state of each of the last 12 is there" 0 '"block_number": "0x22"' cat "$work/scenario.json"
+rm "$work/bin/sleep"
+pow 23 0 4
 expect "nonces: mined and pending of user 1" 1 "$USER_1 must still use nonces 4 to 5" nonces --batch-dir "$work/batches"
 cp "$work/out" "$work/out.nonces"
 expect "the queued one of user 2" 0 "0x00000000000000000000000000000000000000b2 must still use nonces 0 to 0" cat "$work/out.nonces"

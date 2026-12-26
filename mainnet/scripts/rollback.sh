@@ -194,6 +194,7 @@ do_nonces() {
   if ((DRY_RUN)); then log "DRY-RUN: compare the nonces of all PoS transactions with PoW"; return; fi
   ((${#signed[@]})) || die "give every signed batch file with --signed, the deposits too: a transaction that was never mined counts as well"
   for file in "${signed[@]}"; do args+=(--signed "$file"); done
+  wait_for_recent_state "$PROD_RPC_URL" || die "the node cannot read the nonces $CONFIRMATIONS blocks deep: do the miners run?"
   missing="$(python3 -I "$PY_DIR/replay_nonces.py" missing --rpc "$PROD_RPC_URL" --depth "$CONFIRMATIONS" \
     --keyless "$SYSTEM_CONTRACTS_FILE" "${args[@]}" "${files[@]}")" || status=$?
   ((status != 0)) || { log "every nonce is used on PoW: no PoS transaction can be sent again there"; return; }

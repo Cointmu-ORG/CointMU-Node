@@ -35,7 +35,9 @@ def state_error(s: dict, method: str, params: list):
     """The error of a non-archive geth for state it no longer has, else None."""
     if method not in STATE_METHODS or not params[1].startswith("0x"):
         return None
-    if int(s.get("block_number", ZERO), 16) - int(params[1], 16) < STATE_BLOCKS:
+    first, last = s.get("lost_states", [0, -1])  # what a restart of geth lost
+    number = int(params[1], 16)
+    if int(s.get("block_number", ZERO), 16) - number < STATE_BLOCKS and not first <= number <= last:
         return None
     return "missing trie node (path ) <nil>"
 
