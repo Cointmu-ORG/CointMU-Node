@@ -84,7 +84,8 @@ import json, sys
 chain, pool, sender = sys.argv[1:]
 tx = {"from": sender.lower(), "nonce": "0x2", "hash": "0x01"}
 blocks = {hex(n): {"number": hex(n), "hash": "0x%064x" % n, "transactions": [tx] if n == 11 else []} for n in range(9, 200)}
-json.dump({"block_number": "0xb", "blocks": blocks}, open(chain, "w"))
+# The restart with the pin happens at block 26: it loses the states since N.
+json.dump({"block_number": "0xb", "blocks": blocks, "lost_states": [11, 24]}, open(chain, "w"))
 open(pool, "w").write(json.dumps(json.dumps({"pending": {}, "queued": {}})))
 PY
 # The copy mines while a script waits.
@@ -104,6 +105,7 @@ expect "rollback --rehearsal --dry-run" 0 "mine past N = 10, pin block 11" rehea
 expect "stops and starts nothing" 1 "" grep -E '^(run|stop|rm) ' "$work/docker/calls"
 expect "rollback --rehearsal" 0 "rollback rehearsed" rehearse_rollback
 cp "$work/out" "$work/out.rollback"
+expect "after the restart it waits for the state that the nonces need" 0 "waiting for up to 12 new blocks" cat "$work/out.rollback"
 expect "it lists the open nonces" 0 "$SENDER 0 3" cat "$work/out.rollback"
 expect "stops the gateway and the PoS containers first" 0 "^cmu-r1-gateway cmu-r1-vc-a cmu-r1-el117 cmu-r1-el110 $" \
   bash -c "grep '^stop' '$work/docker/calls' | sed 's/.* //' | tr '\n' ' '"

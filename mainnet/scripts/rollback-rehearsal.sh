@@ -77,6 +77,7 @@ head_above() { (($(head_block "$url") > $1)); }
 # Open nonces are the expected result here: nobody signs self-transactions with the throwaway key.
 nonces() {
   local missing status=0
+  wait_for_recent_state "$url" || die "the copy cannot read the nonces $CONFIRMATIONS blocks deep"
   missing="$(python3 -I "$PY_DIR/replay_nonces.py" missing --rpc "$url" --depth "$CONFIRMATIONS" --keyless "$SYSTEM_CONTRACTS_FILE" \
     --servers 1 "$LIST")" || status=$?
   ((status <= 1)) || die "the list cannot be checked"
