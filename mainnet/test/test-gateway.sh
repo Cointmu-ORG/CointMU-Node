@@ -29,6 +29,7 @@ sed -i -e 's/^require_root() {$/&\n  return 0/' -e "s#=/var/lib/cointmu-mainnet-
 sed -i -e "s#^readonly LEGACY_URL=.*#readonly LEGACY_URL=http://127.0.0.1:$port2#" \
   -e "s#^readonly TELEMETRY_CONF=.*#readonly TELEMETRY_CONF=$work/telemetry.conf#" \
   -e "s#^readonly FINALITY_WAIT_SECONDS=.*#readonly FINALITY_WAIT_SECONDS=0#" "$patched/scripts/check-services.sh"
+sed -i "s#^readonly UNIT_DIR=.*#readonly UNIT_DIR=$work/units#" "$patched/scripts/check-services.sh"
 sed -i -e "s#^POS_DIR=.*#POS_DIR=$work/pos#" -e "s#^POS_\(GETH\|BN\)_HTTP_PORT=.*#POS_\1_HTTP_PORT=$port#" \
   -e "s#^POS_GATEWAY_USER=.*#POS_GATEWAY_USER=$(id -un)#" -e "s#^POS_GATEWAY_RPC_PORT=.*#POS_GATEWAY_RPC_PORT=$RPC_PORT#" \
   -e "s#^POS_GATEWAY_BEACON_PORT=.*#POS_GATEWAY_BEACON_PORT=$BEACON_PORT#" "$work/config/pos.env"
@@ -154,6 +155,23 @@ cp "$work/out" "$work/out.server"
 for what in "geth 1.17: chain 1912" "beacon node: the pinned genesis" ":8585" "telemetry collector"; do
   expect "it names $what" 0 "FAIL $what" cat "$work/out.server"
 done
+
+# ---- check-services.sh server after the relaunch: no firewall of the freeze is left --------------------
+printf '#!/usr/bin/env bash\ncat "%s/nft-tables"\n' "$work" > "$work/bin/nft"; chmod +x "$work/bin/nft"
+mkdir -p "$work/units"
+# p2p_open_with <unit or ""> <table>... : only the new check, with what is loaded and installed.
+p2p_open_with() {
+  rm -f "$work/units/"*; [[ -z "$1" ]] || touch "$work/units/$1"
+  shift
+  printf 'table inet %s\n' other "$@" > "$work/nft-tables"
+  bash -c 'set -euo pipefail; die() { echo "$*"; exit 1; }; UNIT_DIR="$1"; eval "$(sed -n "/^p2p_open()/,/^}/p" "$2")"; p2p_open' _ "$work/units" "$patched/scripts/check-services.sh"
+}
+expect "no firewall left" 0 "" p2p_open_with ""
+expect "the old geth's table is left" 1 "^cmu_p2p still closes P2P: host/p2p-fw.sh remove$" p2p_open_with "" cmu_p2p
+expect "the PoS stack's table is left" 1 "^cmu_p2p_pos still closes P2P: host/p2p-fw.sh --pos remove$" p2p_open_with "" cmu_p2p_pos
+expect "a boot unit is left: a reboot would close P2P again" 1 "^cmu_p2p_pos still" p2p_open_with cointmu-p2p-fw-pos.service
+printf '#!/usr/bin/env bash\nexit 1\n' > "$work/bin/nft"
+expect "nft fails: not a pass" 1 "cannot list" p2p_open_with ""
 
 # ---- after the relaunch: the clients of :8585 -----------------------------------------------------------
 pos_chain "$work/scenario.json" 12 0x0 0xf1
