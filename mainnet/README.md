@@ -176,6 +176,9 @@ refuses a datadir upgraded for another `genesis.json`.
    `scripts/g12-window.sh check` on `srv-c`.
 4. `scripts/g12-window.sh close`, also when the test failed.
 
+Two firewalls hold the rehearsal: the iptables chains of `host/rehearsal-fw.sh` and, from the freeze on, the nftables table of
+`host/p2p-fw.sh --rehearsal`. `open` and `close` handle both. After a reboot only the first one comes back, and it isolates alone.
+
 ## Production freeze runbook (all three servers)
 
 Plan section 4.2. Run as root on `srv-a`, `srv-b` and `srv-c`. **All three servers finish a step before
@@ -216,7 +219,7 @@ node only. No date is in the scripts.
 | 9 | all | `... --production stop` | every geth stopped cleanly; a reboot starts none. Silence the node alerts |
 | 10 | `srv-a`, then all | On `srv-a`: `scripts/readonly-node.sh --production`. When it passes: `host/gateway.sh readonly` on `srv-a`, then on `srv-b` and `srv-c` | balances readable again on :8585 |
 | 11 | all | `scripts/backup.sh create` | archives and `SHA256SUMS` in `/var/backups/cointmu-mainnet/<server>` |
-| 12 | all | The maintainers copy that directory to the telemetry VM (`srv-b`'s also to a second host), with `scripts/backup.sh` next to it. On each copy: `backup.sh verify <dir>` | the printed sha256 is the same on every copy |
+| 12 | all | The maintainers copy that directory to the telemetry VM (`srv-b`'s also to a second host), with `scripts/backup.sh` next to it: [the commands](#copying-the-backup-while-the-firewall-is-on). On each copy: `backup.sh verify <dir>` | the printed sha256 is the same on every copy |
 | 13 | all | `scripts/backup.sh restore-test <dir> --sample /var/lib/cointmu-mainnet/balances-N.json` | both archived datadirs start at `N` with the right hash and balances |
 
 If a step fails:
@@ -234,6 +237,39 @@ that the URL is that container's own. If any check fails, it stops and sends not
 transaction has a random signature that is valid for an address nobody has a key for, so no private key
 exists at any time, neither on disk nor in memory.
 
+### Copying the backup while the firewall is on
+
+On `srv-a` geth runs as `netadmin`, which is also the maintainers' login user. From step 4 until the relaunch, whatever `netadmin`
+starts there reaches only the three servers: `git pull` and a copy to the telemetry VM time out. Logging in from outside
+still works, and root is not limited. So root sends the backup, with the maintainer's own key through the SSH agent: no key is
+stored on the server. The same commands work on all three servers. Try them once with a small file before the freeze.
+
+On the maintainer's machine (`<...>`: this server's own values, never committed):
+
+```bash
+eval "$(ssh-agent)" && ssh-add
+ssh -A -t -p <ssh port> <login user>@<server>
+```
+
+Then on the server:
+
+```bash
+label=srv-a   # this server
+to=<user>@<telemetry VM>:cointmu-backup/
+sudo --preserve-env=SSH_AUTH_SOCK rsync -a --partial --info=progress2 -e 'ssh -p <ssh port>' "/var/backups/cointmu-mainnet/$label" "$to"
+sudo --preserve-env=SSH_AUTH_SOCK rsync -a -e 'ssh -p <ssh port>' <clone>/mainnet/scripts/backup.sh "$to"
+```
+
+Compare the telemetry VM's host key when ssh asks for it. Without `sudo` the copy hangs on `srv-a`. After `exit`, stop the agent on the
+maintainer's machine with `ssh-agent -k`, and check the copy on the telemetry VM:
+
+```bash
+bash cointmu-backup/backup.sh verify cointmu-backup/srv-a
+```
+
+New commits reach `srv-a`'s clone as a file: `git bundle create cointmu.bundle main` on the maintainer's machine, `scp` it to
+`srv-a`, and there, in the clone, `git pull --ff-only ~/cointmu.bundle main`.
+
 ### When to open P2P again
 
 `host/p2p-fw.sh remove` runs **once, on relaunch day**, not earlier. Until then the firewall is also what
@@ -245,7 +281,8 @@ keeps the new chain private. While it is on, the geth user can reach only loopba
    Otherwise outside 1.x nodes would connect to it and mine a second chain on top of `N`.
 3. `host/p2p-fw.sh remove` and `host/p2p-fw.sh --pos remove` on `srv-a`, `srv-b` and `srv-c`, **before** the new bootnodes and pins are
    published. Outside peers get no answer until this is done.
-4. From outside, check that the new P2P port of each server answers.
+4. From outside, check that the new P2P port of each server answers. After the relaunch `scripts/check-services.sh server` fails
+   while one of the two tables, or its boot unit, is left.
 5. The gateways: [Relaunch runbook](#relaunch-runbook-gateways-and-services), which ends with
    `scripts/readonly-node.sh --production --remove` on `srv-a`.
 
