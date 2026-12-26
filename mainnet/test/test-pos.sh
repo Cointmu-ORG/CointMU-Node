@@ -62,7 +62,7 @@ info = {"Unknown": "Unknown", "IrrelevantPeer": "IrrelevantPeer"}
 listed = [{"peer_id": p.split("=")[0], "peer_info": {"sync_status": info.get(p.split("=")[1], {p.split("=")[1]: {"info": {}}})}} for p in peers]
 json.dump({"block_number": "0x64", "peer_count": hex(len(peers)), "beacon": {
     "/eth/v1/beacon/genesis": {"data": {"genesis_validators_root": root}},
-    "/eth/v1/node/syncing": {"data": {"is_syncing": syncing == "true", "head_slot": "3200"}},
+    "/eth/v1/node/syncing": {"data": {"is_syncing": syncing == "true", "head_slot": "3200", "sync_distance": "0"}},
     "/eth/v1/node/peer_count": {"data": {"connected": str(len(peers))}},
     "/eth/v1/beacon/states/head/finality_checkpoints": {"data": {"finalized": {"epoch": "98"}}},
     "/eth/v1/beacon/states/head/validators?id=0x01": {"data": [{"index": "7"}]},
@@ -170,7 +170,7 @@ printf '#!/usr/bin/env bash\necho ",,,,0.0001"\n' > "$work/bin/chronyc"; printf 
 printf '#!/usr/bin/env bash\nprintf "Use%%%%\\n %%s%%%%\\n" "$(cat %s/disk)"\n' "$work" > "$work/bin/df"
 chmod +x "$work/bin/"*; echo 50 > "$work/disk"
 : > "$work/alerts"; block=100
-alert() { : > "$work/alerts"; block=$((block + 1)); change "s['block_number'] = '$(printf '0x%x' "$block")'"; PSI_IO_FILE="$work/psi" "$patched/host/pos-alert.sh" mainnet && cat "$work/alerts"; }
+alert() { : > "$work/alerts"; block=$((block + 1)); change "s['block_number'] = '$(printf '0x%x' "$block")'"; PSI_IO_FILE="$work/psi" "$patched/host/pos-alert.sh" mainnet > "$work/alert-log" 2>&1 && cat "$work/alert-log" "$work/alerts"; }
 healthy() { node "$ROOT_A" false "$PEER_B=Synced" "$PEER_C=Synced"; for c in geth bn vc; do container "cmu-pos-$c" true 0; done; }
 healthy
 expect "all is well: no message" 0 "" alert
@@ -183,11 +183,35 @@ fires() {
 }
 fires "finality" "finality is 5 epochs behind" 'change "s[\"beacon\"][\"/eth/v1/beacon/states/head/finality_checkpoints\"][\"data\"][\"finalized\"][\"epoch\"] = \"95\""' healthy
 fires "a validator that is not live" "0 of 1 validators live" 'change "s[\"beacon\"][\"/eth/v1/validator/liveness/99\"][\"data\"][0][\"is_live\"] = False"' healthy
-fires "no block for hours, so liveness has no answer for the old epoch" "finality is 5 epochs behind" \
-  'change "s[\"beacon\"].pop(\"/eth/v1/validator/liveness/99\", None); s[\"beacon\"][\"/eth/v1/beacon/states/head/finality_checkpoints\"][\"data\"][\"finalized\"][\"epoch\"] = \"95\""' healthy
-change 's["beacon"].pop("/eth/v1/validator/liveness/99", None)'
-expect "  a run without that answer" 0 "" alert; cp "$work/out" "$work/alert-log"
-expect "  leaves no Python traceback in the alert log" 1 "" grep Traceback "$work/alert-log"
+# lasts <name> <pattern> <command that breaks it> : one bad run, as in a normal restart, stays silent; two in a row do not.
+lasts() {
+  eval "$3"; expect "one run only: $1" 0 "" alert; expect "  (silent)" 1 "" test -s "$work/alerts"
+  expect "  leaves no Python traceback in the alert log" 1 "" grep Traceback "$work/alert-log"
+  healthy; expect "  and it is forgotten when all is well" 0 "" alert
+  eval "$3"; expect "  a later single run" 0 "" alert; expect "  (silent)" 1 "" test -s "$work/alerts"
+  expect "alert on the second run in a row: $1" 0 "ALERT: .*$2" alert
+  expect "  only once" 0 "" alert; expect "  (silent)" 1 "" test -s "$work/alerts"
+  healthy; expect "  and once when it clears" 0 "^srv-a mainnet resolved: .*$2" alert
+}
+no_liveness='change "s[\"beacon\"].pop(\"/eth/v1/validator/liveness/99\", None)"'
+behind() { change "s['beacon']['/eth/v1/node/syncing']['data']['sync_distance'] = '$1'"; }
+lasts "liveness refuses an old epoch" "cannot run: no liveness for epoch 99" "$no_liveness"
+lasts "no index for the keys" "cannot run: no validator index" 'change "s[\"beacon\"][\"/eth/v1/beacon/states/head/validators?id=0x01\"][\"data\"] = []"'
+lasts "a beacon node that is behind" "is 33 slots behind the clock" "behind 33"
+behind 32; expect "one epoch behind" 0 "" alert; expect "  twice" 0 "" alert; expect "  is within the limit" 1 "" test -s "$work/alerts"
+# After a long outage: the head moves and finality looks fine, but nobody signs.
+healthy; behind 5000; eval "$no_liveness"
+expect "a node that catches up: first run" 0 "" alert
+expect "  second run: it is behind" 0 "ALERT: the beacon node is 5000 slots behind" alert
+expect "  and the validators are not checked" 0 "ALERT: the validators check cannot run" cat "$work/alerts"
+healthy; expect "  both clear" 0 "resolved: the beacon node is 5000" alert
+expect "  (the check runs again)" 0 "resolved: the validators check cannot run" cat "$work/alerts"
+change 's["beacon"].pop("/eth/v1/node/syncing", None)'
+expect "the beacon node does not answer: at once" 0 "ALERT: the beacon node does not answer" alert
+expect "  the validators check says so on the second run" 0 "ALERT: the validators check cannot run: the beacon node does not answer" alert
+healthy; expect "  (cleared)" 0 "resolved: the validators check" alert
+change 's["beacon"]["/eth/v1/node/syncing"]["data"]["head_slot"] = "31"; s["beacon"]["/eth/v1/beacon/states/head/finality_checkpoints"]["data"]["finalized"]["epoch"] = "0"'
+expect "the first epoch after genesis" 0 "" alert; expect "  twice" 0 "" alert; expect "  (silent)" 1 "" test -s "$work/alerts"
 healthy
 fires "geth down" "cmu-pos-geth does not run" 'container cmu-pos-geth false 1' healthy
 fires "a held validator client" "cmu-pos-vc does not run, HELD: .*operator: by hand" 'container cmu-pos-vc false 1; vc hold "by hand" > /dev/null' 'healthy; rm -f "$sd/vc.hold"'

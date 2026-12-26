@@ -3,6 +3,8 @@
 #   head         geth's head did not move since the last run, or geth does not answer
 #   finality     more than 2 epochs behind the head
 #   validators   fewer validators live than this server carries
+#   behind       the beacon node's head is far behind the clock, on two runs in a row
+#   liveness     the validators check could not run, on two runs in a row
 #   docker       it does not answer, so nothing is known about the containers
 #   process:*    a container does not run; for the validator client also why (hold, waiting)
 #   el-peers, bn-peers  fewer than the other servers
@@ -22,6 +24,7 @@ readonly ALERT_ROOT=/var/lib/cointmu-mainnet-alert
 readonly WEBHOOK_TIMEOUT_SECONDS=10
 readonly DOCKER_TIMEOUT_SECONDS=10
 readonly MAX_FINALITY_LAG_EPOCHS=2
+readonly MAX_SLOTS_BEHIND=32 # one epoch
 readonly MIN_FREE_DISK_PERCENT=10
 # Share of the last 5 minutes in which every runnable task waited for the disk (kernel PSI, "full
 # avg300"). shortcut: a guess until Rehearsal 2 has read it on srv-c's shared disk under load.
@@ -55,6 +58,15 @@ condition() {
     notify "resolved: $(cat "$flag")"
     rm -f "$flag"
   fi
+}
+
+# lasting <key> <message, empty when all is well> : a condition that must hold on two runs in a row. A normal
+# restart, which one run at most can see, stays silent.
+lasting() {
+  local seen="$alert_dir/seen.$1"
+  if [[ -z "$2" ]]; then rm -f "$seen"; condition "$1" ""
+  elif [[ -e "$seen" ]]; then condition "$1" "$2"
+  else touch "$seen"; fi
 }
 
 check_processes() {
@@ -91,6 +103,13 @@ check_finality() {
   else condition finality ""; fi
 }
 
+# A node that catches up moves its head and finalizes, so the head and finality alerts stay silent.
+check_behind() {
+  local distance
+  distance="$(bn_get "$pos_bn_url" /eth/v1/node/syncing | json_get data.sync_distance 2> /dev/null)" || return 0 # the finality alert covers it
+  if ((distance > MAX_SLOTS_BEHIND)); then lasting behind "the beacon node is $distance slots behind the clock"; else lasting behind ""; fi
+}
+
 # own_indices : the validator indices of the keys in this client's datadir.
 own_indices() {
   local ids
@@ -102,10 +121,15 @@ own_indices() {
 
 check_validators() {
   local node="${pos_vc_nodes%%,*}" indices epoch live want
-  indices="$(own_indices 2> /dev/null)" && epoch="$(head_epoch "$node" 2> /dev/null)" && ((epoch > 0)) || return 0 # head and process alerts cover it
-  # Lighthouse answers 400 for an old epoch: no block comes then, and the head alert tells that.
+  epoch="$(head_epoch "$node" 2> /dev/null)" || { lasting liveness "the validators check cannot run: the beacon node does not answer"; return; }
+  ((epoch > 0)) || return 0 # no epoch to ask for yet
+  indices="$(own_indices 2> /dev/null)" && [[ -n "$indices" ]] ||
+    { lasting liveness "the validators check cannot run: no validator index is known for this server's keys"; return; }
+  # Lighthouse answers 400 for an epoch that is old by the clock: the node is behind, or no block comes.
   # shellcheck disable=SC2086 # one index per word
-  live="$(live_count "$node" "$((epoch - 1))" $indices 2> /dev/null)" || return 0
+  live="$(live_count "$node" "$((epoch - 1))" $indices 2> /dev/null)" ||
+    { lasting liveness "the validators check cannot run: no liveness for epoch $((epoch - 1))"; return; }
+  lasting liveness ""
   want="$(wc -w <<< "$indices")"
   if ((live < want)); then condition validators "$live of $want validators live in epoch $((epoch - 1))"; else condition validators ""; fi
 }
@@ -142,7 +166,7 @@ check_disk() {
 check_processes
 if has_role geth; then check_head; check_peers; fi
 if (($(date +%s) >= $(pin genesis_time))); then
-  ! has_role bn || check_finality
+  if has_role bn; then check_finality; check_behind; fi
   check_validators
 fi
 check_ntp
