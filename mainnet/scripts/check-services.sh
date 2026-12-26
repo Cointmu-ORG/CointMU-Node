@@ -2,7 +2,8 @@
 # Checks what users reach after the relaunch (migration plan 4.8). Reads only, sends no transaction.
 #   check-services.sh server
 #       on each server: geth 1.17 on this server's own chain across N, the pinned beacon genesis, the :8585
-#       front, both TLS fronts, and the ports that the telemetry collector reads
+#       front, both TLS fronts, and the ports that the telemetry collector reads; after the relaunch also
+#       that no P2P firewall of the freeze is left
 #   check-services.sh client <gateway-endpoint file>...
 #       from any machine that a gateway allows, without host.env: for each gateway the pin, TLS, the
 #       allowlist and the chain id; then all of them on the same finalized root
@@ -89,6 +90,7 @@ source "$(dirname "$0")/lib-pos.sh"
 readonly LEGACY_URL=http://127.0.0.1:8585
 readonly TELEMETRY_CONF=/etc/cointmu-chain/cointmu-chain.conf
 readonly MAX_HEAD_LAG=2
+readonly UNIT_DIR=/etc/systemd/system
 require_root
 pos_load mainnet
 
@@ -132,10 +134,25 @@ telemetry() {
   done
 }
 
+# After the relaunch neither table of host/p2p-fw.sh may be left, nor its boot unit: outside peers would get no answer.
+p2p_open() {
+  local tables table unit command left=0
+  tables="$(nft list tables inet)" || die "cannot list the nftables tables"
+  while read -r table unit command; do
+    if grep -qxF "table inet $table" <<< "$tables" || [[ -e "$UNIT_DIR/$unit" ]]; then
+      echo "$table still closes P2P: host/p2p-fw.sh $command"
+      left=1
+    fi
+  done <<< "cmu_p2p cointmu-p2p-fw.service remove
+cmu_p2p_pos cointmu-p2p-fw-pos.service --pos remove"
+  return "$left"
+}
+
 pin="$(head -1 "$pos_secrets_dir/tls/pins.txt" 2> /dev/null || true)"
 check "geth 1.17: chain 1912, PoS blocks on top of N" across_n
 check "beacon node: the pinned genesis" pinned_genesis
 check ":8585" legacy_front
 check "TLS fronts: pin, TLS, allowlist, chain id" front "https://127.0.0.1:$POS_GATEWAY_BEACON_PORT" "${pin:-none}" "https://127.0.0.1:$POS_GATEWAY_RPC_PORT"
 check "telemetry collector reads geth 1.17" telemetry
+if [[ -e "$RELAUNCH_MARKER" ]]; then check "P2P is open to outside peers" p2p_open; fi
 finish

@@ -25,6 +25,9 @@ readonly MIN_HOURS_AFTER_GENESIS=14
 readonly SECONDS_PER_HOUR=3600
 readonly BN_CONTAINER="${R_CONTAINER_PREFIX}bn-b"
 readonly FW="$MAINNET_DIR/host/rehearsal-fw.sh"
+# The freeze's nftables table (host/p2p-fw.sh --rehearsal) also drops what bn-b answers the test machine.
+readonly FREEZE_FW="$MAINNET_DIR/host/p2p-fw.sh"
+readonly FREEZE_TABLE=cmu_p2p_rehearsal
 
 action=""
 for arg in "$@"; do
@@ -41,6 +44,21 @@ start_run_log "$REHEARSAL_LOG_DIR"
 pos_load r-b
 
 fw() { if ((DRY_RUN)); then "$FW" --dry-run "$@"; else "$FW" "$@"; fi; }
+
+# The table is missing before the freeze and after a reboot: then $FW alone isolates the rehearsal.
+freeze_table_loaded() { nft list table inet "$FREEZE_TABLE" > /dev/null 2>&1; }
+
+# allow_answers <test machine> : bn-b's port may answer that one address. Everything else stays dropped.
+allow_answers() {
+  freeze_table_loaded || return 0
+  run nft insert rule inet "$FREEZE_TABLE" p2p_out ip daddr "$1" meta l4proto '{ tcp, udp }' th sport "$R_BN2_P2P_PORT" accept
+}
+
+# restore_freeze_table : `apply` loads the table as the freeze made it, and checks it.
+restore_freeze_table() {
+  freeze_table_loaded || return 0
+  if ((DRY_RUN)); then "$FREEZE_FW" --rehearsal --dry-run apply; else "$FREEZE_FW" --rehearsal apply; fi
+}
 
 # The production node's peers and boot nodes are the other 1912 servers: never one of those.
 refuse_production_address() {
@@ -121,6 +139,7 @@ open_window() {
     step check-custody check_custody
   fi
   step firewall-open fw g12-open "$G12_TEST_MACHINE"
+  step freeze-table-open allow_answers "$G12_TEST_MACHINE"
   ((DRY_RUN)) || step firewall-check fw g12-check "$G12_TEST_MACHINE"
   step bundle write_bundle
 }
@@ -136,10 +155,12 @@ still_isolated() {
   require_rehearsal_host
   wait_bns_peered
   "$FW" check
+  if freeze_table_loaded; then "$FREEZE_FW" --rehearsal check; fi
 }
 
 close_window() {
   step firewall-close delete_rules
+  step freeze-table-close restore_freeze_table
   step restart-bn-b restart_bn2 loopback
   run rm -f "$G12_MARKER" "$R_G12_BUNDLE"
   ((DRY_RUN)) || step isolation-check still_isolated

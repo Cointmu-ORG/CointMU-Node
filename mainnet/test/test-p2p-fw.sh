@@ -11,7 +11,7 @@ set -euo pipefail
 source "$(dirname "$0")/lib-test.sh"
 
 readonly SERVER=192.0.2.11 MESH=192.0.2.12 STRANGER=192.0.2.66 SERVER6=2001:db8::11 STRANGER6=2001:db8::66
-readonly P2P=30303 WEB=8585 REMOTE_PORT=41234 POS_GETH=30313 POS_BN=9100
+readonly P2P=30303 WEB=8585 REMOTE_PORT=41234 POS_GETH=30313 POS_BN=9100 SSH=2222 BN_B=19002 BN_B_OTHER=19003
 
 pids=()
 trap 'kill "${pids[@]}" "$fake_pid" "$fake2_pid" 2> /dev/null || true; rm -rf "$work"' EXIT
@@ -38,6 +38,7 @@ geth_user=root
 if setpriv --reuid nobody --clear-groups true 2> /dev/null; then geth_user=nobody; fi
 as_geth() { if [[ "$geth_user" == root ]]; then "$@"; else setpriv --reuid "$geth_user" --clear-groups "$@"; fi; }
 cp "$here/probe.py" "$work/probe.py"; chmod 755 "$work"
+listens() { for _ in $(seq 50); do [[ -z "$(ss -Hltn "sport = :$1")" ]] || return 0; sleep 0.1; done; echo "nothing listens on $1"; return 1; }
 probe() { python3 -I "$work/probe.py" "$@"; }
 in_from() { there python3 -I "$work/probe.py" "$1" "$3" "$4" "$2"; }           # <proto> <source> <host> <port>
 out_geth() { as_geth python3 -I "$work/probe.py" "$@"; }
@@ -97,6 +98,11 @@ done
 expect "other ports stay open" 0 "" in_from tcp "$STRANGER" "$SERVER" "$WEB"
 if [[ "$geth_user" != root ]]; then
   expect "other users still reach everything" 0 "" probe tcp "$STRANGER" "$REMOTE_PORT"
+  # srv-a's geth user is also a login user: sshd accepts as root, so a login from outside keeps working.
+  python3 -I "$work/probe.py" session "$SERVER" "$SSH" "$(id -u "$geth_user")" & pids+=($!)
+  listens "$SSH"
+  expect "a login of the geth user from a stranger works" 0 "" in_from tcp "$STRANGER" "$SERVER" "$SSH"
+  expect "what root starts reaches a stranger" 0 "" probe tcp "$STRANGER" "$REMOTE_PORT"
 else
   echo "skip other users: only one uid in this namespace"
 fi
@@ -155,6 +161,32 @@ expect "--pos remove leaves the old node's firewall" 0 "" fw --pos remove
 expect "(still on)" 0 "P2P firewall OK" fw check
 expect "and opens the new ports" 0 "" in_from udp "$STRANGER" "$SERVER" "$POS_BN"
 expect "remove the old one too" 0 "" fw remove
+
+# ---- the rehearsal's table and the rule that g12-window.sh adds for bn-b ------------------------------------
+sed -i "s/^REHEARSAL_USER=.*/REHEARSAL_USER=$geth_user/" "$work/config/rehearsal.env"
+host_env srv-c
+as_geth python3 -I "$work/probe.py" serve "$SERVER" "$BN_B" "$BN_B_OTHER" & pids+=($!)
+listens "$BN_B_OTHER"
+allow_answers() {
+  (source "$mainnet/scripts/lib.sh"
+    eval "$(sed -n '/^readonly FREEZE_TABLE=/p; /^freeze_table_loaded()/p; /^allow_answers()/,/^}/p' "$mainnet/scripts/g12-window.sh")"
+    allow_answers "$1")
+}
+expect "bn-b answers a test machine without the table" 0 "" in_from tcp "$STRANGER" "$SERVER" "$BN_B"
+expect "--rehearsal apply" 0 "P2P firewall applied" fw --rehearsal apply
+for proto in tcp udp; do expect "$proto: bn-b does not answer any more" 1 "" in_from "$proto" "$STRANGER" "$SERVER" "$BN_B"; done
+expect "g12-window.sh's rule" 0 "" allow_answers "$STRANGER"
+for proto in tcp udp; do
+  expect "$proto: bn-b answers the test machine" 0 "" in_from "$proto" "$STRANGER" "$SERVER" "$BN_B"
+  expect "$proto: not from another port" 1 "" in_from "$proto" "$STRANGER" "$SERVER" "$BN_B_OTHER"
+  expect "$proto: no other machine" 1 "" in_from "$proto" "$MESH" "$SERVER" "$BN_B"
+  expect "$proto: and it dials nobody" 1 "" out_geth "$proto" "$STRANGER" "$REMOTE_PORT"
+done
+expect "check finds the rule" 1 "was changed after apply" fw --rehearsal check
+expect "apply takes it away" 0 "P2P firewall applied" fw --rehearsal apply
+expect "check" 0 "P2P firewall OK" fw --rehearsal check
+expect "bn-b answers nobody again" 1 "" in_from tcp "$STRANGER" "$SERVER" "$BN_B"
+expect "--rehearsal remove" 0 "" fw --rehearsal remove
 
 ((failures == 0)) || { echo "$failures failed"; exit 1; }
 echo "all passed"

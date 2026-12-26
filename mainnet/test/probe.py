@@ -3,10 +3,12 @@
 
   probe.py serve ADDRESS PORT...              echo server, TCP and UDP; "::" is every IPv4 and IPv6 address
                                               (like geth's *:PORT)
+  probe.py session ADDRESS PORT UID           like sshd: root accepts one TCP connection, then echoes as UID
   probe.py tcp|udp HOST PORT [SOURCE]         exit 0 when an echo comes back, 1 when not
   probe.py hold HOST PORT SOURCE GO_FILE      connects, prints "connected", waits for GO_FILE, then
                                               exits 0 when the same connection still echoes, 1 when not
 """
+import os
 import selectors
 import socket
 import sys
@@ -51,6 +53,14 @@ def serve(address: str, ports: list) -> None:
                     key.fileobj.close()
 
 
+def session(address: str, port: int, uid: int) -> None:
+    listener = socket.create_server((address, port))
+    connection = listener.accept()[0]
+    os.setuid(uid)
+    while data := connection.recv(64):
+        connection.send(data)
+
+
 def open_socket(kind: int, host: str, port: int, source: str | None) -> socket.socket:
     sock = socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET, kind)
     sock.settimeout(TIMEOUT_SECONDS)
@@ -71,6 +81,9 @@ def echoes(sock: socket.socket) -> bool:
 def main(args: list) -> int:
     if args[0] == "serve":
         serve(args[1], [int(p) for p in args[2:]])
+    if args[0] == "session":
+        session(args[1], int(args[2]), int(args[3]))
+        return 0
     if args[0] == "hold":
         sock = open_socket(socket.SOCK_STREAM, args[1], int(args[2]), args[3])
         print("connected" if echoes(sock) else "no echo", flush=True)
