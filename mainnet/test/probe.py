@@ -81,6 +81,9 @@ def echoes(sock: socket.socket) -> bool:
 def main(args: list) -> int:
     if args[0] == "serve":
         serve(args[1], [int(p) for p in args[2:]])
+    if args[0] == "session":
+        session(args[1], int(args[2]), int(args[3]))
+        return 0
     if args[0] == "hold":
         sock = open_socket(socket.SOCK_STREAM, args[1], int(args[2]), args[3])
         print("connected" if echoes(sock) else "no echo", flush=True)

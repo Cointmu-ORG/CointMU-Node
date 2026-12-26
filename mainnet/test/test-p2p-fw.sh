@@ -38,6 +38,7 @@ geth_user=root
 if setpriv --reuid nobody --clear-groups true 2> /dev/null; then geth_user=nobody; fi
 as_geth() { if [[ "$geth_user" == root ]]; then "$@"; else setpriv --reuid "$geth_user" --clear-groups "$@"; fi; }
 cp "$here/probe.py" "$work/probe.py"; chmod 755 "$work"
+listens() { for _ in $(seq 50); do [[ -z "$(ss -Hltn "sport = :$1")" ]] || return 0; sleep 0.1; done; echo "nothing listens on $1"; return 1; }
 probe() { python3 -I "$work/probe.py" "$@"; }
 in_from() { there python3 -I "$work/probe.py" "$1" "$3" "$4" "$2"; }           # <proto> <source> <host> <port>
 out_geth() { as_geth python3 -I "$work/probe.py" "$@"; }
@@ -99,7 +100,7 @@ if [[ "$geth_user" != root ]]; then
   expect "other users still reach everything" 0 "" probe tcp "$STRANGER" "$REMOTE_PORT"
   # srv-a's geth user is also a login user: sshd accepts as root, so a login from outside keeps working.
   python3 -I "$work/probe.py" session "$SERVER" "$SSH" "$(id -u "$geth_user")" & pids+=($!)
-  until ss -Hltn "sport = :$SSH" | grep -q .; do sleep 0.1; done
+  listens "$SSH"
   expect "a login of the geth user from a stranger works" 0 "" in_from tcp "$STRANGER" "$SERVER" "$SSH"
   expect "what root starts reaches a stranger" 0 "" probe tcp "$STRANGER" "$REMOTE_PORT"
 else
@@ -165,7 +166,7 @@ expect "remove the old one too" 0 "" fw remove
 sed -i "s/^REHEARSAL_USER=.*/REHEARSAL_USER=$geth_user/" "$work/config/rehearsal.env"
 host_env srv-c
 as_geth python3 -I "$work/probe.py" serve "$SERVER" "$BN_B" "$BN_B_OTHER" & pids+=($!)
-until ss -Hltn "sport = :$BN_B_OTHER" | grep -q .; do sleep 0.1; done
+listens "$BN_B_OTHER"
 allow_answers() {
   (source "$mainnet/scripts/lib.sh"
     eval "$(sed -n '/^readonly FREEZE_TABLE=/p; /^freeze_table_loaded()/p; /^allow_answers()/,/^}/p' "$mainnet/scripts/g12-window.sh")"
