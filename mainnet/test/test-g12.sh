@@ -246,6 +246,46 @@ expect "close can be repeated" 0 "isolation re-checked" g12 close
   { echo "FAIL bundle or marker left"; failures=$((failures + 1)); }
 expect "check refuses when closed" 1 "not open" g12 check
 
+# ---- G12 while the freeze's nftables table is loaded (Rehearsal 2) ---------------------------------
+# nft: the table is a file. Like nft, `insert` puts a rule at the top of its chain.
+cat > "$work/bin/nft" << 'EOF'
+#!/usr/bin/env bash
+t="$STUB_DIR/nft.table"
+[[ "$1" != -s ]] || shift
+case "$1 $2" in
+  "list table") cat "$t" 2> /dev/null ;;
+  "insert rule") echo "nft $*" >> "$STUB_DIR/calls"; sed -i "/chain $5 {/a ${*:6}" "$t" ;;
+  "-c -f") cat > /dev/null ;;
+  "-f "*) grep -v '^delete table' "$2" | sed '1d' > "$t" ;;
+esac
+EOF
+chmod +x "$work/bin/nft"
+freeze_fw() { "$patched/host/p2p-fw.sh" --rehearsal "$@"; }
+expect "the freeze loads its table" 0 "applied" freeze_fw apply
+cp "$work/docker/nft.table" "$work/freeze.table"
+closed_rules="$(rules_hash)"
+healthy
+: > "$work/docker/calls"
+expect "open with the freeze's table" 0 "G12 window OPEN" g12 open
+expect "  lets bn-b's port answer the test machine, and nothing else" 0 "" same "$(grep '^nft' "$work/docker/calls")" \
+  "nft insert rule inet cmu_p2p_rehearsal p2p_out ip daddr $TEST_MACHINE meta l4proto { tcp, udp } th sport 19002 accept"
+expect "close with the freeze's table" 0 "isolation re-checked" g12 close
+expect "  the table is exactly the freeze's again" 0 "" cmp "$work/freeze.table" "$work/docker/nft.table"
+healthy 257 128 384 192.0.2.99
+expect "a failed open" 1 "open failed: closing" g12 open
+expect "  leaves the freeze's table" 0 "" cmp "$work/freeze.table" "$work/docker/nft.table"
+healthy
+nft insert rule inet cmu_p2p_rehearsal p2p_out accept
+expect "open refuses a table that somebody changed" 1 "was changed after apply" g12 open
+expect "close repairs it" 0 "isolation re-checked" g12 close
+expect "  (the freeze's again)" 0 "" cmp "$work/freeze.table" "$work/docker/nft.table"
+rm "$work/docker/nft.table"
+: > "$work/docker/calls"
+expect "open without the table, as after a reboot" 0 "G12 window OPEN" g12 open
+expect "  adds no rule" 1 "" grep '^nft' "$work/docker/calls"
+expect "close without the table" 0 "isolation re-checked" g12 close
+expect "  loads none" 1 "" test -e "$work/docker/nft.table"
+
 # ---- G11 and G12 while systemd units run the containers (Rehearsal 2) ------------------------------
 echo cointmu-bn@r-b.service > "$work/docker/units"
 unit_calls() { grep -E '^systemctl|^run -d' "$work/docker/calls" | cut -d' ' -f1-4; }
